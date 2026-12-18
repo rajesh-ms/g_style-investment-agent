@@ -1,0 +1,20 @@
+[
+  {
+    "source_id": "sample:FY1",
+    "issuer": "EXAMPLE-01",
+    "period": "FY1",
+    "available_at": "2025-02-01T15:00:00Z",
+    "unit": "USD_millions",
+    "revenue": "100",
+    "operating_income": "18"
+  },
+  {
+    "source_id": "sample:FY2",
+    "issuer": "EXAMPLE-01",
+    "period": "FY2",
+    "available_at": "2026-02-01T15:00:00Z",
+    "unit": "USD_millions",
+    "revenue": "125",
+    "operating_income": "25"
+  }
+]

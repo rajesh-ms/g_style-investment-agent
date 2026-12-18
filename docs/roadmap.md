@@ -1,0 +1,40 @@
+# Delivery roadmap
+
+The plan starts with a reproducible answer, not fourteen integrations. Each row ends in an observable result. The IDs are planning references, not published issues. Dependencies are the minimum prerequisites, not a requirement to ship every preceding row.
+
+| ID | Outcome | Blocked by | Demo and acceptance check |
+| --- | --- | --- | --- |
+| M01 | [Explain one margin change](superpowers/plans/2026-12-18-first-research-loop.md) | None | Inspect four fictional inputs, replay after restart, report a problem, move the cutoff back and see the comparison withheld. |
+| M02 | Answer from an actual filing | M01 | Choose one US issuer with two annual reports. Reconcile the answer by hand against the permitted source, cite filing and period, then replay around an amendment or withdrawal. |
+| M03 | Answer a natural-language follow-up | M02 | Use one approved model, a structured request and read-only tools. Show the difference between a reported change and management's explanation. A missing source blocks the causal claim. |
+| M04 | Test an improvement without changing production | M03 | Reproduce one verified user correction, compare two prompt versions on identical cases and an unseen set, present the diff, and prove rejection, silence and stale approval leave behavior unchanged. Show an approved activation and rollback. |
+| M05 | Compare companies with bounded peer review | M03 | Compare three companies on aligned periods. Investigators exchange a challenge and a reply about a disputed assumption. Preserve unresolved dissent and compare quality, time and cost against M03. |
+| M06 | Stress a valuation | M05 | Add one licensed end-of-day price source, pin the reference price and compare base and downside cases. Change rates and demand without mutating the original run. Show assumption sensitivity, not a promised return. |
+| M07 | Decide whether an investment fits | M06 | Load a local synthetic portfolio and explicit investment policy. Test a proposed allocation, indirect fund exposure and no change. A higher-ranked candidate must lose eligibility when a cap is exceeded. |
+| M08 | Track a conditional trade | M06 | Display an end-of-day chart and one explicitly defined setup. Replay a trigger, an expiry and an invalidation. Mismatched volume feeds or stale prices prevent qualification. No orders. |
+| M09 | Review forecast and setup outcomes | M08 | Register a forecast before the result, resolve at a fixed horizon against a named benchmark, and show pending, expired, abstained and resolved counts. Distinguish correct process from profitable outcome. |
+| M10 | Backtest an explicit selection rule | M07, M08 | Show a reviewed rule, universe and cost model with point-in-time eligibility. Compare with a hand-checked portfolio and benchmark. Reject ambiguity, log all tried variants and reserve an untouched time window. |
+| M11 | Review learning across the team | M04, M05, M09 | Attribute verified errors to data, retrieval, reasoning or execution. Compare single-model, parallel and targeted-peer workflows. Present measured gains and regressions for a separate release decision. |
+
+**Suggested order:** Complete M01–M03, then prioritize M04 and M05. M07 and M08 can proceed independently after M06. Do not ship an automatically generated behavior change until M04's approval checks work, even when other features can be demonstrated earlier.
+
+## What earns another dependency?
+
+| Decision point | First experiment | Adopt only when |
+| --- | --- | --- |
+| Company data | One permitted source through the facts module; evaluate EdgarTools or OpenBB | Filing timestamps, revisions, units, coverage and rights survive the M02 checks. |
+| Model and workflow | One structured tool caller, then a small LangGraph workflow | Recovery, timeouts and bounded collaboration work with the available provider. Keep the simpler path for quick questions. |
+| Analytics | SQLite initially; trial DuckDB and Parquet for historical workloads | A measured query or dataset-size problem warrants a second storage path. |
+| Simulation | Hand-calculated reference portfolio, then vectorbt | Fills, cash, splits, dividends, costs and final holdings reconcile under the same specification. |
+| Advanced research | Compare one additional specialist or retrieval method at a time | The gain survives held-out tests, latency and data costs, and a release review. |
+
+## How to measure progress
+
+- **Every milestone:** Record success, abstention and failure separately. Treat wrong arithmetic, future information, broken material citations, policy overrides and unauthorized activation as blocking failures in the applicable reference cases.
+- **Research quality:** Count unsupported material claims, omissions and corrections on reviewed examples. Track coverage alongside accuracy so refusing every question cannot look like improvement.
+- **Investment outcomes:** Keep horizon, benchmark, sample size, costs and uncertainty visible. Do not compare a backtest with a live forecast as if they were the same evidence.
+- **First learning experiment:** A user reports that an explanation attributed higher margins to pricing without proof. Verify the omission, preserve the original answer, test a candidate that requests attributable evidence and ensure the candidate still answers when a disclosure really does explain pricing.
+
+## Decisions deliberately postponed
+
+Model access, source entitlements and exact operating costs need verification before real connections. Portfolio objectives, limits and trade rules must come from the owner; there are no default investment weights. Paper trading would require a separate design and approval. Live execution is outside this roadmap.

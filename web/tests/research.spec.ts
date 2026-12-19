@@ -1,20 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
-import { existsSync, renameSync } from "node:fs";
-import path from "node:path";
+import { expect, test, type Page } from "./journal";
 
 const question = "How did operating margin change?";
-
-test.beforeEach(async ({}, info) => {
-  const db = path.join(info.project.outputDir, "active.sqlite3");
-  expect(existsSync(db), "Every test starts with a fresh journal").toBe(false);
-});
-
-// One worker. The API closes each connection before responding, so the next
-// scenario gets a fresh database while a failed test keeps its own evidence.
-test.afterEach(async ({}, info) => {
-  const db = path.join(info.project.outputDir, "active.sqlite3");
-  if (existsSync(db)) renameSync(db, info.outputPath("research.sqlite3"));
-});
 
 async function ask(page: Page, text = question) {
   const box = page.getByRole("textbox", { name: "Research question" });

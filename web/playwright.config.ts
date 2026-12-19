@@ -3,7 +3,7 @@ import path from "node:path";
 
 const root = path.resolve(__dirname, "..");
 const python = path.join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
-const baseURL = "http://127.0.0.1:3000";
+const baseURL = "http://127.0.0.1:3102";
 
 export default defineConfig({
   testDir: "./tests",
@@ -13,14 +13,18 @@ export default defineConfig({
   webServer: [
     {
       cwd: root,
-      command: `"${python}" -m uvicorn research.api:app --host 127.0.0.1 --port 8000`,
-      env: { RESEARCH_DB: path.join(root, "web", "test-results", "active.sqlite3") },
-      url: "http://127.0.0.1:8000/openapi.json",
+      command: `"${python}" -m uvicorn research.api:app --host 127.0.0.1 --port 8102`,
+      env: {
+        RESEARCH_DB: path.join(root, "web", "test-results", "active.sqlite3"),
+        RESEARCH_ARCHIVE: path.join(root, "web", "test-results", "active-archive"),
+        RESEARCH_FILING_SET: "example-02",
+      },
+      url: "http://127.0.0.1:8102/openapi.json",
       reuseExistingServer: false,
     },
     {
-      command: "npm run dev",
-      env: { NEXT_TELEMETRY_DISABLED: "1" },
+      command: "npm run dev -- --port 3102",
+      env: { NEXT_TELEMETRY_DISABLED: "1", RESEARCH_API_PORT: "8102" },
       url: baseURL,
       timeout: 120_000,
       reuseExistingServer: false,

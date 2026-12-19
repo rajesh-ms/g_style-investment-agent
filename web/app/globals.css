@@ -32,6 +32,7 @@ h2 { font-size: 1.35rem; line-height: 1.35; letter-spacing: -.02em; }
 h3, h4 { font-size: 1rem; }
 .issuer, .as-of, small, footer, .count { color: var(--subtle); font-size: .875rem; }
 .issuer strong { color: var(--ink); margin-left: 6px; }
+.issuer, .source, .filing, .proof, .comparison { overflow-wrap: anywhere; }
 .composer, .answer { padding: 28px 32px; border-radius: 14px; background: var(--paper); border: 1px solid var(--line); }
 label { display: block; font-size: .875rem; font-weight: 600; color: var(--subtle); }
 input, select, textarea, button {
@@ -91,6 +92,12 @@ p { margin-top: 10px; color: var(--subtle); max-width: 66ch; }
 .source h4 span { display: block; font-size: 1.25rem; }
 .source > div > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px; }
 .source small { display: block; margin-top: 6px; }
+.source.archived { grid-template-columns: minmax(0, 1fr); }
+.source.archived h4 span { display: block; margin: 4px 0; }
+.source.archived > div > div { margin-block: 10px; }
+.filing { padding-block: 16px; border-top: 1px solid var(--line); }
+.filing small, .filing > code { display: block; margin-top: 6px; }
+.filing p { margin: 12px 0 4px; }
 code { font-size: .875rem; overflow-wrap: anywhere; }
 .feedback { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
 .feedback form { display: grid; gap: 14px; }

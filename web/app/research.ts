@@ -1,4 +1,17 @@
+export type FilingSet = { set_id: string; issuer: string; periods: [string, string] };
+export type Filing = FilingSet & {
+  cik: string;
+  policy: string;
+  evidence_version: string;
+  documents: {
+    accession: string; form: string; period_end: string; filed: string;
+    accepted: string; available_at: string; url: string;
+  }[];
+  events: { accession: string; original: string; scope: string; locator: string; note: string }[];
+};
+
 export type Run = {
+  filing?: Filing;
   run_id: string;
   decision_at: string;
   formula_version: string;
@@ -19,6 +32,7 @@ export type Replay = Run & {
     value: string;
     locator: string;
     available_at: string;
+    statement?: { label: string; table: number; row: number; column: number; scale: number };
   }[];
 };
 

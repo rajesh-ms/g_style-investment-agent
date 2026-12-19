@@ -2,7 +2,7 @@
 
 A local-first research assistant for comparing US equities, testing an investment thesis and checking whether a proposed trade fits an existing portfolio.
 
-**M01: offline research demo.** Ask how operating margin changed for the fictional issuer `EXAMPLE-01`. Inspect the four source figures, reopen a saved calculation and report an issue. This deterministic example has no model, market feed or brokerage connection. It does not estimate investment performance.
+**Offline operating-margin research.** Start with fictional `EXAMPLE-01` or enable a [reviewed local filing archive](docs/filing-import.md). Inspect the four source figures, reopen a saved calculation and report an issue. No model, market feed or brokerage connection is used. The bundled examples are fictional; acceptance against an actual issuer's filings is still pending.
 
 ## Run locally
 
@@ -38,11 +38,23 @@ Open [the research desk](http://127.0.0.1:3000). Keep both terminals running. St
 3. Select **Report an issue**, enter a fictional note and send it. Reload the saved URL. The receipt persists without changing the answer.
 4. Change the decision time to `2026-02-01 14:59:59` UTC and ask again. FY2 is unavailable, so the app withholds the comparison. At `15:00:00` UTC the report is eligible.
 
-The only supported question is **How did operating margin change?** The calculation button is its follow-up. Every new submission of that question creates a separate run from the [synthetic fixture](fixtures/example-01.json).
+The only supported question is **How did operating margin change?** Every submission creates a separate run from the selected source. Without a configured archive, the [synthetic fixture](fixtures/example-01.json) is the only source.
+
+## Try archived filings
+
+After installation, use these commands **instead of** the normal API start command. This imports the bundled fictional reports, not real company filings. Start the web app as above.
+
+```powershell
+.\.venv\Scripts\python.exe -m research.filings import fixtures/filings/example-02/manifest.json --archive .local/filings
+$env:RESEARCH_FILING_SET = "example-02"
+.\.venv\Scripts\python.exe -m uvicorn research.api:app --host 127.0.0.1 --port 8000
+```
+
+Select **Archived filings**. Ask at `2025-05-03 04:59:59` UTC, then at `05:00:00`. **Inspect filings** shows the amendment only in the second run. The change stays +2.0 percentage points. The [operator guide](docs/filing-import.md) explains why.
 
 ## Verify
 
-Stop the two servers first. Playwright starts its own loopback servers on ports 8000 and 3000, with a disposable database under `web/test-results/`. The browser test blocks external page requests.
+Stop your local development servers before a clean install. Playwright uses ports 8102 and 3102 and a fresh fictional archive and database per test under `web/test-results/`. The private acceptance test skips unless `RESEARCH_ACCEPTANCE_DIR` is set. A skipped private test is not evidence of real-data acceptance.
 
 ```powershell
 $env:NEXT_TELEMETRY_DISABLED = "1"
@@ -58,6 +70,7 @@ npm.cmd --prefix web run test:e2e
 | Document | Use it to |
 | --- | --- |
 | [First implementation plan](docs/superpowers/plans/2026-12-18-first-research-loop.md) | Review the demo’s behavior and acceptance checks. |
+| [Archived filing plan](docs/superpowers/plans/2026-12-18-filing-research.md) | Review evidence, cutoff and historical replay checks. |
 | [Architecture](docs/superpowers/specs/2026-12-18-investment-research-design.md) | Understand how data, analysts, portfolio rules and verification interact. |
 | [Delivery roadmap](docs/roadmap.md) | See what each milestone demonstrates and what blocks it. |
 | [Release approval](docs/adr/0001-owner-approved-improvements.md) | Check which decisions belong to the owner. |

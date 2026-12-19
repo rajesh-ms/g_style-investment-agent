@@ -34,7 +34,10 @@ summary, printout or access-denied notice for the original response.
 4. Identify the current-year column in each consolidated statement of operations.
    `table`, `header_row`, `row` and `column` count from 1 in document order;
    rows count direct table rows (including table sections) and cells count
-   actual `td`/`th` elements, not rendered positions. Record the year header,
+   actual `td`/`th` elements in the amount row, not rendered positions. A year
+   header may span separate currency and amount cells. The importer uses
+   `colspan` to align the year with the amount; vertical spans and merged
+   amount cells are unsupported. Record the year header,
    first-cell row label, display scale (1, thousand or million), expected
    dollar amount as a decimal string and reviewed XML concept in
    `{namespace-uri}localName` form. Instance values are already in USD.
@@ -43,6 +46,19 @@ summary, printout or access-denied notice for the original response.
    comparative in a later report cannot stand in for the original statement.
    Segment and comparative contexts are ineligible. Ambiguous or mismatched
    evidence blocks the comparison. An unsupported layout needs separate review.
+   A quarterly suffix on the SEC DEI taxonomy version does not change the
+   full-year duration requirement.
+
+   If a figure appears both in the statement and in a note, the reviewed
+   inline amount must identify exactly one instance fact by ID. The repeats
+   must agree in value, context, unit and precision and have distinct IDs.
+   The citation includes the statement ID. Do not remove or rewrite repeats.
+   Inline amounts must match the statement's scale, instance context, concept
+   and unit, including when only one instance fact matches. The supported
+   layout uses plain decimal amounts or the 2015 `numdotdecimal` transformation.
+   Split signs, separate parentheses, precision overrides and conflicting
+   currency cells are rejected. A loss may be shown in parentheses within a
+   single plain statement cell.
 5. Record the amendment's original accession, unique explanatory-note passage
    and reviewed scope. `non_financial` preserves both original figures.
    `restatement`, `withdrawal` and `uncertain` withhold the comparison once

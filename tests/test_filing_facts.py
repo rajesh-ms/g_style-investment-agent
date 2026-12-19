@@ -20,6 +20,117 @@ def test_annual_facts_use_consolidated_context(imported):
     verify_fact(archive, facts.revenue)
 
 
+@pytest.fixture
+def repeated_revenue(revise):
+    revise("second.htm", "<html>", (
+        '<html xmlns:ix="http://www.xbrl.org/2013/inlineXBRL" '
+        'xmlns:g="http://fasb.org/us-gaap/2024">'
+    ))
+    revise("second.htm", "<td>125</td>", (
+        '<td><ix:nonFraction id="statement" name="g:Revenues" contextRef="annual" '
+        'unitRef="dollars" decimals="-6" scale="6">125</ix:nonFraction></td>'
+    ))
+    revise("second.xml", '<g:Revenues contextRef="annual"', (
+        '<g:Revenues id="note" contextRef="annual" unitRef="dollars" decimals="-6">'
+        '125000000</g:Revenues><g:Revenues id="statement" contextRef="annual"'
+    ))
+
+
+def test_repeated_revenue_must_cite_the_reviewed_inline_cell(imported, repeated_revenue):
+    store = imported()
+    filing = store.load("example-02").filings[1]
+    fact = read_annual(store, filing).revenue
+    assert fact.amount_usd == 125000000
+    assert fact.locator == f"{filing.accession}#Revenues@annual:statement"
+    with pytest.raises(InvalidEvidence):
+        verify_fact(store, replace(fact, locator=f"{filing.accession}#Revenues@annual:note"))
+
+
+def test_inline_namespace_is_independent_of_prefix(imported, repeated_revenue, revise):
+    revise("second.htm", "xmlns:ix=", "xmlns:alternative=")
+    revise("second.htm", "ix:nonFraction", "alternative:nonFraction")
+    store = imported()
+    filing = store.load("example-02").filings[1]
+    assert read_annual(store, filing).revenue.locator.endswith("@annual:statement")
+
+
+def test_identical_disclosures_can_differ_in_decimal_spelling(imported, repeated_revenue, revise):
+    revise("second.xml", "125000000</g:Revenues><", "125000000.00</g:Revenues><")
+    store = imported()
+    fact = read_annual(store, store.load("example-02").filings[1]).revenue
+    assert str(fact.amount_usd) == "125000000"
+
+
+@pytest.mark.parametrize(("file", "old", "new"), [
+    ("second.xml", 'id="note"', 'id="statement"'),
+    ("second.xml", 'id="note"', ''),
+    ("second.xml", 'id="note"', 'id="note" precision="3"'),
+    ("second.xml", '125000000</g:Revenues><', '124000000</g:Revenues><'),
+    ("second.htm", 'id="statement"', 'id="unknown"'),
+    ("second.htm", 'name="g:Revenues"', 'name="g:OperatingIncomeLoss"'),
+    ("second.htm", 'contextRef="annual"', 'contextRef="prior"'),
+    ("second.htm", 'unitRef="dollars"', 'unitRef="shares"'),
+    ("second.htm", 'scale="6"', 'scale="3"'),
+    ("second.htm", 'scale="6"', 'scale="6" sign="-"'),
+    ("second.htm", 'scale="6"', 'scale="6" precision="1"'),
+    ("second.htm", 'scale="6"', 'scale="6" format="ixt:num-comma-decimal"'),
+    ("second.htm", 'us-gaap/2024', 'us-gaap/2023'),
+    ("second.htm", '</table>', '</table><span id="statement"></span>'),
+])
+def test_ambiguous_repeated_disclosure_is_rejected(imported, repeated_revenue, revise, file, old, new):
+    revise(file, old, new)
+    with pytest.raises(InvalidEvidence):
+        imported()
+
+
+def test_annual_note_cannot_validate_a_segment_statement(imported, repeated_revenue, revise):
+    revise("second.xml", 'id="statement" contextRef="annual"', 'id="statement" contextRef="segment"')
+    revise("second.htm", 'contextRef="annual"', 'contextRef="segment"')
+    with pytest.raises(InvalidEvidence):
+        imported()
+
+
+def test_precision_cannot_substitute_for_reviewed_decimals(imported, repeated_revenue, revise):
+    revise("second.htm", 'decimals="-6"', 'precision="1"')
+    revise("second.xml", 'decimals="-6"', 'precision="3"')
+    with pytest.raises(InvalidEvidence):
+        imported()
+
+
+def test_year_heading_spans_currency_and_amount_cells(imported, revise, amend_manifest):
+    revise("second.htm", "<th>2024</th>", '<th colspan="2">2024</th>')
+    revise("second.htm", "<td>125</td>", "<td>$</td><td>125</td>")
+    revise("second.htm", "<td>15</td>", "<td></td><td>15</td>")
+    amend_manifest(lambda data: data["filings"][1]["statement"].update(column=3))
+    store = imported()
+    facts = read_annual(store, store.load("example-02").filings[1])
+    assert (facts.revenue.amount_usd, facts.operating_income.amount_usd) == (125000000, 15000000)
+
+
+@pytest.mark.parametrize("label", ["EUR", "(", "-"])
+def test_merged_year_cannot_hide_a_currency_or_loss(imported, revise, amend_manifest, label):
+    revise("second.htm", "<th>2024</th>", '<th colspan="3">2024</th>')
+    revise("second.htm", "<td>125</td>", "<td>$</td><td>125</td><td></td>")
+    end = ")" if label == "(" else ""
+    revise("second.htm", "<td>15</td>", f"<td>{label}</td><td>15</td><td>{end}</td>")
+    amend_manifest(lambda data: data["filings"][1]["statement"].update(column=3))
+    with pytest.raises(InvalidEvidence):
+        imported()
+
+
+def test_earlier_span_cannot_shift_an_amount_into_the_reviewed_year(imported, revise):
+    revise("second.htm", "<td>Total revenues", '<td colspan="2">Total revenues')
+    with pytest.raises(InvalidEvidence):
+        imported()
+
+
+def test_quarterly_taxonomy_version_still_identifies_an_annual_report(imported, revise):
+    revise("second.xml", "sec.gov/dei/2024", "sec.gov/dei/2024q4")
+    store = imported()
+    filing = store.load("example-02").filings[1]
+    assert read_annual(store, filing).revenue.period_end == date(2024, 12, 31)
+
+
 @pytest.mark.parametrize("reuse", [True, False])
 def test_later_comparative_cannot_supply_the_first_original(
     manifest, imported, revise, amend_manifest, reuse

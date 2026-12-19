@@ -2,7 +2,9 @@
 
 A local-first research assistant for comparing US equities, testing an investment thesis and checking whether a proposed trade fits an existing portfolio.
 
-**Offline operating-margin research.** Start with fictional `EXAMPLE-01` or enable a [reviewed local filing archive](docs/filing-import.md). Inspect the four source figures, reopen a saved calculation and report an issue. No model, market feed or brokerage connection is used. The bundled examples are fictional; acceptance against an actual issuer's filings is still pending.
+**Offline operating-margin research.** Start with fictional `EXAMPLE-01` or enable a [reviewed local filing archive](docs/filing-import.md). Inspect the four source figures, reopen a saved calculation and report an issue. No model, market feed or brokerage connection is used.
+
+One private historical check passed using two annual reports and a non-financial amendment from one US issuer. It verified three comparisons and withheld one before the second report became eligible. This does not establish coverage for other filing layouts. All bundled examples are fictional.
 
 ## Run locally
 

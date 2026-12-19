@@ -21,6 +21,10 @@ class IntegrityError(Exception):
     """The saved run cannot be verified."""
 
 
+class SubmissionConflict(Exception):
+    """A submission ID already identifies different feedback."""
+
+
 def canonical(data: object) -> str:
     return json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -88,6 +92,13 @@ class Journal:
                     formula_version TEXT NOT NULL, answer TEXT NOT NULL
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS feedback (
+                    feedback_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(run_id),
+                    submission_id TEXT NOT NULL, category TEXT NOT NULL, note TEXT NOT NULL,
+                    UNIQUE(run_id, submission_id)
+                )
+            """)
             yield conn
 
     def create(self, source_path: Path, decision_at: datetime) -> dict:
@@ -128,3 +139,33 @@ class Journal:
         if replay:
             run.update(replay_status="matched", inputs=inputs)
         return run
+
+    @contextmanager
+    def _feedback(self, run_id: str):
+        with self.connect() as conn:
+            if not conn.execute("SELECT 1 FROM runs WHERE run_id = ?", (run_id,)).fetchone():
+                raise LookupError(run_id)
+            yield conn
+
+    def receipts(self, run_id: str) -> list[dict]:
+        with self._feedback(run_id) as conn:
+            rows = conn.execute(
+                "SELECT feedback_id, run_id FROM feedback WHERE run_id = ? ORDER BY rowid",
+                (run_id,),
+            )
+            return [dict(row, status="received") for row in rows]
+
+    def submit(self, run_id: str, submission_id: str, category: str, note: str) -> tuple[dict, bool]:
+        with self._feedback(run_id) as conn:
+            inserted = conn.execute("""
+                INSERT INTO feedback (feedback_id, run_id, submission_id, category, note)
+                VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id, submission_id) DO NOTHING
+            """, (str(uuid4()), run_id, submission_id, category, note))
+            row = conn.execute("""
+                SELECT feedback_id, category, note FROM feedback
+                WHERE run_id = ? AND submission_id = ?
+            """, (run_id, submission_id)).fetchone()
+            if (row["category"], row["note"]) != (category, note):
+                raise SubmissionConflict
+            receipt = {"feedback_id": row["feedback_id"], "run_id": run_id, "status": "received"}
+            return receipt, inserted.rowcount == 1

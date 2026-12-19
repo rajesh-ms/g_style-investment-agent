@@ -3,15 +3,23 @@
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
+from uuid import UUID
 
-from fastapi import FastAPI, HTTPException
-from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator
+from fastapi import FastAPI, HTTPException, Response
+from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints, field_validator
 
-from .journal import IntegrityError, Journal
+from .journal import IntegrityError, Journal, SubmissionConflict
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class Feedback(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    submission_id: UUID
+    category: Literal["incorrect_fact", "missing_evidence", "presentation"]
+    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
 class Question(BaseModel):
@@ -50,6 +58,27 @@ def create_app(db_path: Path, source_path: Path) -> FastAPI:
     @app.post("/runs/{run_id}/replay")
     def show_calculation(run_id: str):
         return open_run(run_id, replay=True)
+
+    @app.get("/runs/{run_id}/feedback")
+    def list_feedback(run_id: str):
+        try:
+            return journal.receipts(run_id)
+        except LookupError:
+            raise HTTPException(404, "Run not found") from None
+
+    @app.post("/runs/{run_id}/feedback", status_code=201)
+    def report_issue(run_id: str, feedback: Feedback, response: Response):
+        try:
+            receipt, created = journal.submit(
+                run_id, str(feedback.submission_id), feedback.category, feedback.note
+            )
+        except LookupError:
+            raise HTTPException(404, "Run not found") from None
+        except SubmissionConflict:
+            raise HTTPException(409, "Submission ID already used for different feedback") from None
+        if not created:
+            response.status_code = 200
+        return receipt
 
     return app
 

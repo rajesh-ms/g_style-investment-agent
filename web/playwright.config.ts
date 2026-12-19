@@ -1,5 +1,4 @@
 import { defineConfig } from "@playwright/test";
-import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 const root = path.resolve(__dirname, "..");
@@ -15,7 +14,7 @@ export default defineConfig({
     {
       cwd: root,
       command: `"${python}" -m uvicorn research.api:app --host 127.0.0.1 --port 8000`,
-      env: { RESEARCH_DB: path.join(root, "web", "test-results", `${randomUUID()}.sqlite3`) },
+      env: { RESEARCH_DB: path.join(root, "web", "test-results", "active.sqlite3") },
       url: "http://127.0.0.1:8000/openapi.json",
       reuseExistingServer: false,
     },

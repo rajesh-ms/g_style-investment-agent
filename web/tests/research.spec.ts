@@ -1,6 +1,20 @@
 import { expect, test, type Page } from "@playwright/test";
+import { existsSync, renameSync } from "node:fs";
+import path from "node:path";
 
 const question = "How did operating margin change?";
+
+test.beforeEach(async ({}, info) => {
+  const db = path.join(info.project.outputDir, "active.sqlite3");
+  expect(existsSync(db), "Every test starts with a fresh journal").toBe(false);
+});
+
+// One worker. The API closes each connection before responding, so the next
+// scenario gets a fresh database while a failed test keeps its own evidence.
+test.afterEach(async ({}, info) => {
+  const db = path.join(info.project.outputDir, "active.sqlite3");
+  if (existsSync(db)) renameSync(db, info.outputPath("research.sqlite3"));
+});
 
 async function ask(page: Page, text = question) {
   const box = page.getByRole("textbox", { name: "Research question" });
@@ -83,6 +97,8 @@ test("lost receipt retries reuse the submission ID on a narrow display", async (
     await route.abort();
   }, { times: 1 });
   await page.getByRole("button", { name: "Send feedback" }).click();
+  await expect(page.getByText(/Receipt not confirmed/)).toBeVisible();
+  await page.getByLabel("Note").fill("  Could you show the evidence?  ");
   await page.getByRole("button", { name: "Retry feedback" }).click();
   await expect(page.getByText("1 receipt", { exact: true })).toBeVisible();
   await page.reload();
@@ -90,4 +106,47 @@ test("lost receipt retries reuse the submission ID on a narrow display", async (
   await page.getByRole("button", { name: "Show calculation" }).click();
   await expect(page.getByText("sample:FY2#/operating_income")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+});
+
+test("a delayed receipt list cannot overwrite a new receipt", async ({ page }) => {
+  await page.goto("/");
+  await ask(page);
+  const report = async (note: string) => {
+    await page.getByRole("button", { name: "Report an issue" }).click();
+    await page.getByLabel("Note").fill(note);
+    await page.getByRole("button", { name: "Send feedback" }).click();
+    await expect(page.getByText("Feedback received", { exact: true })).toBeVisible();
+  };
+  await report("First report");
+  let release!: () => void;
+  let captured!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { captured = resolve; });
+  await page.route("**/feedback", async route => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    captured();
+    await pending;
+    await route.fulfill({ response });
+  });
+  await page.reload();
+  await started;
+  await report("Second report");
+  release();
+  await expect(page.getByText("2 receipts", { exact: true })).toBeVisible();
+});
+
+test("asking another question protects an unsent note", async ({ page }) => {
+  await page.goto("/");
+  await ask(page);
+  await page.getByRole("button", { name: "Report an issue" }).click();
+  const saved = page.url();
+  await page.getByLabel("Note").fill("Check the source for FY1.");
+  page.once("dialog", dialog => dialog.dismiss());
+  await ask(page, "Anything else?");
+  await expect(page.getByLabel("Note")).toHaveValue("Check the source for FY1.");
+  await expect(page).toHaveURL(saved);
+  page.once("dialog", dialog => dialog.accept());
+  await ask(page, "Anything else?");
+  await expect(page.getByText("This demo supports operating margin only.")).toBeVisible();
 });

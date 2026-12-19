@@ -2,21 +2,23 @@ import { useEffect, useState, type FormEvent } from "react";
 import { request } from "./research";
 
 type Receipt = { feedback_id: string };
+type Submission = { submission_id: string; category: string; note: string };
 
-export function Feedback({ runId }: { runId: string }) {
+export function Feedback({ runId, onDraft }: { runId: string; onDraft: (dirty: boolean) => void }) {
   const url = `/api/runs/${runId}/feedback`;
-  const [receipts, setReceipts] = useState<Receipt[]>([]);
+  const [receipts, setReceipts] = useState(new Set<string>());
   const [loadFailed, setLoadFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const [category, setCategory] = useState("missing_evidence");
   const [note, setNote] = useState("");
-  const [retryId, setRetryId] = useState("");
+  const [retry, setRetry] = useState<Submission>();
+  const retryId = retry?.category === category && retry.note === note.trim() ? retry.submission_id : null;
   const [status, setStatus] = useState<"idle" | "sending" | "received" | "failed">("idle");
 
   useEffect(() => {
     let active = true;
     request<Receipt[]>(url).then(list => {
-      if (active) setReceipts(current => current.length > list.length ? current : list);
+      if (active) setReceipts(current => new Set([...current, ...list.map(r => r.feedback_id)]));
     }).catch(() => { if (active) setLoadFailed(true); });
     return () => { active = false; };
   }, [url]);
@@ -24,18 +26,19 @@ export function Feedback({ runId }: { runId: string }) {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!note.trim() || status === "sending") return;
-    const submission_id = retryId || crypto.randomUUID();
+    const payload = { submission_id: retryId || crypto.randomUUID(), category, note: note.trim() };
     setStatus("sending");
     try {
-      const receipt = await request<Receipt>(url, { submission_id, category, note: note.trim() });
-      setReceipts(list => list.some(r => r.feedback_id === receipt.feedback_id) ? list : [...list, receipt]);
+      const receipt = await request<Receipt>(url, payload);
+      setReceipts(current => new Set(current).add(receipt.feedback_id));
       setStatus("received");
       setNote("");
-      setRetryId("");
+      onDraft(false);
+      setRetry(undefined);
       setOpen(false);
     } catch {
       setStatus("failed");
-      setRetryId(submission_id);
+      setRetry(payload);
     }
   }
 
@@ -47,8 +50,8 @@ export function Feedback({ runId }: { runId: string }) {
           onClick={() => { setOpen(!open); if (status === "received") setStatus("idle"); }}>
           {open ? "Close report" : "Report an issue"}
         </button>
-        {receipts.length > 0 && (
-          <span className="count">{receipts.length} {receipts.length === 1 ? "receipt" : "receipts"}</span>
+        {receipts.size > 0 && (
+          <span className="count">{receipts.size} {receipts.size === 1 ? "receipt" : "receipts"}</span>
         )}
       </div>
       {loadFailed && <p role="alert">Could not load earlier receipts. Reload to try again.</p>}
@@ -56,7 +59,7 @@ export function Feedback({ runId }: { runId: string }) {
         <p role="status"><strong>Feedback received</strong>. The saved answer is unchanged.</p>
       )}
       {open && (
-        <form onSubmit={submit} onChange={() => { setRetryId(""); setStatus("idle"); }}>
+        <form onSubmit={submit} onChange={() => setStatus("idle")}>
           <label>Category
             <select value={category} onChange={e => setCategory(e.target.value)} disabled={sending}>
               <option value="missing_evidence">Missing evidence</option>
@@ -66,7 +69,10 @@ export function Feedback({ runId }: { runId: string }) {
           </label>
           <label>Note
             <textarea maxLength={500} required value={note} rows={3} disabled={sending}
-              onChange={e => setNote(e.target.value)} aria-describedby="note-help" />
+              onChange={e => {
+                setNote(e.target.value);
+                onDraft(!!e.target.value.trim());
+              }} aria-describedby="note-help" />
           </label>
           <small id="note-help">Up to 500 characters. Saved locally with this run.</small>
           {status === "failed" && <p role="alert">Receipt not confirmed. Retry to check delivery.</p>}

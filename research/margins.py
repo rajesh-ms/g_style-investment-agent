@@ -18,6 +18,14 @@ class Source:
     revenue: Decimal
     operating_income: Decimal
 
+    def agrees_with(self, other: "Source") -> bool:
+        return (
+            self.issuer == other.issuer
+            and self.unit == other.unit
+            and self.revenue == other.revenue
+            and self.operating_income == other.operating_income
+        )
+
     @classmethod
     def from_record(cls, row: dict[str, str]) -> "Source":
         return cls(
@@ -88,7 +96,7 @@ def compare(documents: tuple[Source, ...], decision_at: datetime) -> Comparison:
         if doc.period not in ("FY1", "FY2"):
             continue
         previous = by_period.setdefault(doc.period, doc)
-        if (doc.revenue, doc.operating_income) != (previous.revenue, previous.operating_income):
+        if not doc.agrees_with(previous):
             return Comparison("conflicting_facts")
 
     if len(by_period) < 2:

@@ -8,7 +8,7 @@ import { request, type Run } from "./research";
 const QUESTION = "How did operating margin change?";
 const DEFAULT_TIME = "2026-02-02T00:00:00";
 
-function Answer({ run }: { run: Run }) {
+function Answer({ run, onDraft }: { run: Run; onDraft: (dirty: boolean) => void }) {
   const [mismatch, setMismatch] = useState(false);
   const { metrics, status, summary } = run.answer;
   const verified = status === "verified" && !mismatch;
@@ -38,7 +38,7 @@ function Answer({ run }: { run: Run }) {
       )}
       {mismatch ? <p role="alert">Replay could not be verified.</p> : <p>{summary}</p>}
       {verified && <Evidence run={run} onMismatch={() => setMismatch(true)} />}
-      <Feedback runId={run.run_id} />
+      <Feedback runId={run.run_id} onDraft={onDraft} />
     </section>
   );
 }
@@ -49,6 +49,7 @@ export default function ResearchDesk() {
   const [run, setRun] = useState<Run>();
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState(true);
+  const [hasDraft, setHasDraft] = useState(false);
 
   useEffect(() => {
     const id = new URLSearchParams(location.search).get("run");
@@ -75,6 +76,8 @@ export default function ResearchDesk() {
   async function ask(event: FormEvent) {
     event.preventDefault();
     if (pending) return;
+    if (hasDraft && !window.confirm("Discard your unsent feedback and ask another question?")) return;
+    setHasDraft(false);
     setRun(undefined);
     setMessage("");
     history.replaceState(null, "", location.pathname);
@@ -133,7 +136,7 @@ export default function ResearchDesk() {
         </form>
         <div aria-live="polite" aria-busy={pending}>
           {message && <p role="alert">{message}</p>}
-          {run && <Answer key={run.run_id} run={run} />}
+          {run && <Answer key={run.run_id} run={run} onDraft={setHasDraft} />}
         </div>
         {!run && !pending && (
           <section className="guide">

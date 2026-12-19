@@ -50,6 +50,8 @@ def verify(comparison: Comparison, sources: tuple[Source, ...]) -> Answer:
         ):
             return BLOCKED
 
+    if any(not doc.agrees_with(periods[doc.period]) for doc in sources if doc.period in periods):
+        return BLOCKED
     before, after, change = metrics(periods["FY1"], periods["FY2"])
     if (before, after, change) != (comparison.fy1_pct, comparison.fy2_pct, comparison.delta_pp):
         return BLOCKED

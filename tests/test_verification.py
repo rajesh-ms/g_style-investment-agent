@@ -66,3 +66,12 @@ def test_draft_cannot_substitute_inputs_or_numbers(comparison):
 def test_wrong_units_in_both_draft_and_document_still_block():
     wrong = (FIRST, replace(SECOND, unit="EUR_millions"))
     assert verify(compare(wrong, DECISION), wrong).status == "blocked"
+
+
+@pytest.mark.parametrize("change", [{"unit": "USD"}, {"issuer": "EXAMPLE-02"}])
+def test_conflicting_metadata_cannot_hide_behind_matching_amounts(change):
+    other = replace(SECOND, source_id="z:revision", **change)
+    documents = (*SOURCES, other)
+    assert compare(documents, DECISION).reason == "conflicting_facts"
+    # A draft that silently dropped the contradictory report is also unsafe.
+    assert verify(COMPARISON, documents).status == "blocked"

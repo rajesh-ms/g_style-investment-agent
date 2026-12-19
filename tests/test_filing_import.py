@@ -1,6 +1,9 @@
 import json
+import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor, wait
+from threading import Event
 
 import pytest
 
@@ -17,6 +20,63 @@ def test_import_freezes_reviewed_bytes(manifest, archive):
     store = FilingArchive(archive)
     assert store.read_blob(expected_digest) == original
     assert store.load("example-02").issuer == "EXAMPLE-02"
+
+
+def test_concurrent_import_and_read_wait_for_publication_cleanup(manifest, archive, monkeypatch):
+    linked, release = Event(), Event()
+    link = os.link
+    catalog = archive / "sets/example-02.json"
+
+    def pause_publication(source, destination):
+        link(source, destination)
+        if destination == catalog:
+            linked.set()
+            assert release.wait(10)
+
+    monkeypatch.setattr(os, "link", pause_publication)
+    store = FilingArchive(archive)
+    with ThreadPoolExecutor(3) as pool:
+        writer = pool.submit(import_set, manifest, archive)
+        try:
+            assert linked.wait(10)
+            reader = pool.submit(store.load, "example-02")
+            other = pool.submit(import_set, manifest, archive)
+            done, _ = wait([reader, other], timeout=0.3)
+            assert not done
+        finally:
+            release.set()
+        assert writer.result() == other.result() == "example-02"
+        assert reader.result().issuer == "EXAMPLE-02"
+
+    link(catalog, archive / "unexpected-alias")
+    with pytest.raises(InvalidSet, match="aliased"):
+        store.load("example-02")
+    with pytest.raises(InvalidSet, match="aliased"):
+        import_set(manifest, archive)
+
+
+def test_slow_staging_does_not_block_another_import(manifest, archive, monkeypatch):
+    from research.filings import archive as storage
+
+    staging, release = Event(), Event()
+    temporary = storage.TemporaryDirectory
+
+    def pause_first(**options):
+        if not staging.is_set():
+            staging.set()
+            assert release.wait(10)
+        return temporary(**options)
+
+    monkeypatch.setattr(storage, "TemporaryDirectory", pause_first)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(import_set, manifest, archive)
+        try:
+            assert staging.wait(10)
+            other = pool.submit(import_set, manifest, archive)
+            assert other.result(timeout=3) == "example-02"
+        finally:
+            release.set()
+        assert first.result() == "example-02"
 
 
 @pytest.mark.parametrize("mismatch", ["issuer", "filer", "accession", "form"])

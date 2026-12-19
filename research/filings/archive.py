@@ -2,9 +2,11 @@
 
 import os
 import re
+import sqlite3
+from contextlib import closing, contextmanager
 from hashlib import sha256
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import TemporaryDirectory
 
 from .documents import html_tree, reviewed_note, text
 from .facts import resolve_annual
@@ -18,9 +20,25 @@ def _child(root: Path, name: str) -> Path:
     return path
 
 
-def _read(path: Path) -> bytes:
+@contextmanager
+def _publication(root: Path):
+    """Coordinate the link and unlink across processes, including on Windows."""
     try:
-        if not path.is_file() or path.stat().st_nlink != 1:
+        with closing(sqlite3.connect(_child(root, ".publish.lock"))) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            yield
+    except sqlite3.Error as exc:
+        raise InvalidSet("Filing archive publication unavailable") from exc
+
+
+def _read(path: Path, *, archive: Path | None = None) -> bytes:
+    try:
+        links = path.stat().st_nlink
+        if links == 2 and archive is not None:
+            # A publisher may still own the staging name. Recheck under its lock.
+            with _publication(archive):
+                return _read(path)
+        if not path.is_file() or links != 1:
             raise InvalidSet("Missing or aliased document")
         return path.read_bytes()
     except OSError as exc:
@@ -30,15 +48,19 @@ def _read(path: Path) -> bytes:
 def _publish(path: Path, payload: bytes):
     """The hard link publishes a complete file atomically without replacing a peer."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
-        temp.write(payload)
-    try:
-        os.link(temp.name, path)
-    except FileExistsError:
-        if _read(path) != payload:
-            raise InvalidSet("Existing archive record differs; use a new set ID")
-    finally:
-        Path(temp.name).unlink()
+    with TemporaryDirectory(dir=path.parent) as staging:
+        temporary = Path(staging) / "document"
+        temporary.write_bytes(payload)
+        with _publication(path.parent.parent):
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                pass
+            else:
+                temporary.unlink()
+                return
+    if _read(path) != payload:
+        raise InvalidSet("Existing archive record differs; use a new set ID")
 
 
 def validate_index(filing: Filing, data: bytes, issuer: str):
@@ -86,15 +108,16 @@ class FilingArchive:
         return _child(_child(self.root, "sets"), f"{set_id}.json")
 
     def read_blob(self, sha256: str) -> bytes:
-        data = _read(self._blob(sha256))
+        data = _read(self._blob(sha256), archive=self.root)
         if _digest(data) != sha256:
             raise InvalidSet("Archive content differs from its digest")
         return data
 
     def load(self, set_id: str) -> ReviewedSet:
         catalog = self._catalog(set_id)
-        raw = _read(catalog)
-        if _read(_child(catalog.parent, f"{set_id}.sha256")) != _digest(raw).encode("ascii"):
+        raw = _read(catalog, archive=self.root)
+        pin = _child(catalog.parent, f"{set_id}.sha256")
+        if _read(pin, archive=self.root) != _digest(raw).encode("ascii"):
             raise InvalidSet("Catalog differs from the reviewed import")
         reviewed = parse_manifest(raw)
         if reviewed.set_id != set_id:
@@ -104,7 +127,7 @@ class FilingArchive:
     def _publish_reviewed(self, reviewed: ReviewedSet, blobs: dict[str, bytes]) -> None:
         catalog = self._catalog(reviewed.set_id)
         raw = reviewed.model_dump_json().encode()
-        if catalog.exists() and _read(catalog) != raw:
+        if catalog.exists() and _read(catalog, archive=self.root) != raw:
             raise InvalidSet("Existing catalog differs; use a new set ID")
         for digest, payload in blobs.items():
             _publish(self._blob(digest), payload)

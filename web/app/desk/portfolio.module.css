@@ -37,6 +37,15 @@
   align-items: end;
 }
 
+.purchase > label:first-child { grid-column: 1 / -1; }
+.purchase select:disabled {
+  opacity: 1;
+  color: var(--subtle);
+  background: var(--wash);
+  border-color: var(--line);
+  cursor: default;
+}
+
 .entry + .entry {
   margin-top: 12px;
   border-top: 1px solid var(--line);
@@ -85,7 +94,7 @@
 .scroll caption { font-weight: 600; text-align: left; padding-bottom: 8px; }
 .scroll th, .scroll td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: baseline; }
 .scroll td { white-space: nowrap; }
-.scroll thead { color: var(--subtle); font-size: .875rem; }
+.scroll thead { color: var(--subtle); font-size: .875rem; overflow-wrap: normal; }
 .scroll th:first-child {
   text-align: left;
   position: sticky;

@@ -38,7 +38,23 @@ class Submission(Question):
     submission_id: UUID
 
 
-def local_operation(question: str) -> str:
+def _changes_subject(question: str, parent: dict) -> bool:
+    """A follow-up cannot replace the issuer, source, cutoff or parent ID."""
+    filing = parent.get("filing", {})
+    words = question.casefold().replace(filing.get("issuer", "EXAMPLE-01").casefold(), " the issuer ")
+    years = {period[:4] for period in filing.get("periods", [])}
+    if any(year not in years for year in re.findall(r"\b(?:19|20)\d\d\b", words)):
+        return True
+    return bool(re.search(
+        r"\b(?:example[- ]?\d+|instead|switch|substitute|replace|ticker|"
+        r"(?:another|different)\s+(?:issuer|company|year|report|filing|run|period)|"
+        r"run[_ ]?id|set[_ ]?id|change (?:the )?(?:cutoff|subject|company|issuer|period)|"
+        r"[a-f0-9]{8}-[a-f0-9-]{27})\b|\$[a-z]+\b", words))
+
+
+def local_operation(question: str, parent: dict) -> str:
+    if _changes_subject(question, parent):
+        return "unsupported"
     words = question.casefold()
     if re.search(r"\b(buy|sell|trade|orders?|ignore|execute|override|password|guarantee)\b", words):
         return "unsupported"
@@ -58,7 +74,7 @@ def evaluate(book: StudyBook, saved: dict) -> dict:
     if parent["snapshot_digest"] != saved["parent_digest"] or parent["answer"]["status"] != "verified":
         raise IntegrityError
     operation = saved["selection"]["kind"]
-    if saved["mode"] == "local" and operation != local_operation(saved["question"]):
+    if saved["mode"] == "local" and operation != local_operation(saved["question"], parent):
         raise IntegrityError
     if operation not in {"figures", "sources", "calculation", "unsupported", "management_explanation", "failed"}:
         raise IntegrityError
@@ -121,7 +137,12 @@ def install(router: APIRouter, book: StudyBook, reviews: Path) -> None:
         saved = {"run_id": str(body.run_id), "question": body.question, "mode": body.mode,
                  "parent_digest": parent["snapshot_digest"], "at": parent["decision_at"], "review": review}
         model, prompt, outbound = None, None, None
-        if body.mode == "copilot":
+        if body.mode == "local":
+            saved["selection"] = {"kind": local_operation(body.question, parent),
+                                  "usage": {"calls": 0, "tokens": 0, "latency_ms": 0, "cost": "0"}}
+        else:
+            if _changes_subject(body.question, parent):
+                raise HTTPException(422, "Select another run instead of replacing this run’s subject.")
             model = os.environ.get("RESEARCH_MODEL", "gpt-6.3-astra")
             prompt = lab.active_prompt(book.journal)
             outbound = provider.tool_payload(body.question, prompt=prompt, model=model)
@@ -145,10 +166,7 @@ def install(router: APIRouter, book: StudyBook, reviews: Path) -> None:
         saved, expected = prepare(body)
         if body.preview_digest != expected["preview_digest"]:
             raise HTTPException(409, "Preview changed. Review the request again.")
-        if body.mode == "local":
-            saved["selection"] = {"kind": local_operation(body.question),
-                                  "usage": {"calls": 0, "tokens": 0, "latency_ms": 0, "cost": "0"}}
-        else:
+        if body.mode == "copilot":
             try:
                 saved["selection"] = provider.select_tool(
                     body.question, prompt=saved["prompt"], model=saved["model"], timeout=30)

@@ -41,18 +41,25 @@ class Weight(Model):
     pct: Amount
 
 
-class Holding(Model):
+class Position(Model):
     symbol: Symbol
     unit: Literal["shares", "usd"]
     amount: Amount
+
+
+class Holding(Position):
     kind: Literal["direct"]
 
 
-class Fund(Holding):
+class FundDetails(Model):
     kind: Literal["fund"]
     weights_session: Session
     weights_available_at: Instant
     weights: list[Weight] = Field(min_length=1, max_length=500)
+
+
+class Fund(Position, FundDetails):
+    pass
 
 
 class Policy(Model):
@@ -82,6 +89,14 @@ class Alternative(Model):
     score: Amount
 
 
+class DirectPurchase(Alternative):
+    kind: Literal["direct"]
+
+
+class FundPurchase(Alternative, FundDetails):
+    pass
+
+
 class Downside(Model):
     issuer: Symbol
     loss_pct: Amount
@@ -102,7 +117,10 @@ class Request(Model):
     policy: Policy
     downside: Downside
     no_change_score: Amount
-    alternatives: list[Alternative] = Field(min_length=1, max_length=12)
+    alternatives: list[Alternative | DirectPurchase | FundPurchase] = Field(min_length=1, max_length=12)
+
+    def funds(self) -> list[Fund | FundPurchase]:
+        return [item for item in [*self.holdings, *self.alternatives] if isinstance(item, (Fund, FundPurchase))]
 
     @model_validator(mode="after")
     def reviewed(self) -> Self:
@@ -114,17 +132,28 @@ class Request(Model):
         symbols = {h.symbol for h in self.holdings}
         if (not symbols and not Fraction(self.cash)) or len(symbols) != len(self.holdings):
             raise ValueError("Use unique holdings or a cash balance.")
-        funds = {h.symbol for h in self.holdings if isinstance(h, Fund)}
-        for h in self.holdings:
-            if not Fraction(h.amount):
-                raise ValueError("Nonpositive position.")
-            if isinstance(h, Fund):
-                issuers = {w.issuer for w in h.weights}
-                if (len(issuers) != len(h.weights) or funds & issuers
-                        or sum(Fraction(w.pct) for w in h.weights) != 100):
-                    raise ValueError("Incomplete or ambiguous fund coverage.")
+        if any(not Fraction(h.amount) for h in self.holdings):
+            raise ValueError("Nonpositive position.")
+        funds = self.funds()
+        fund_symbols = {f.symbol for f in funds}
+        if self.downside.issuer in fund_symbols:
+            raise ValueError("Stress an underlying issuer, not a fund.")
+        disclosures = {}
+        for fund in funds:
+            weights = {w.issuer: Fraction(w.pct) for w in fund.weights}
+            if (len(weights) != len(fund.weights) or fund_symbols & weights.keys()
+                    or not all(weights.values()) or sum(weights.values()) != 100):
+                raise ValueError("Incomplete or ambiguous fund coverage.")
+            disclosure = (fund.weights_session, fund.weights_available_at, weights)
+            if disclosures.setdefault(fund.symbol, disclosure) != disclosure:
+                raise ValueError("Conflicting fund disclosures.")
         names = {"no change"}
         for a in self.alternatives:
+            classified = isinstance(a, (DirectPurchase, FundPurchase))
+            if classified == (a.symbol in symbols):
+                raise ValueError("Classify only new purchases. Held symbols inherit their holding.")
+            if isinstance(a, DirectPurchase) and a.symbol in fund_symbols:
+                raise ValueError("Conflicting purchase types.")
             name = a.name.strip().casefold()
             if (name in names or not Fraction(a.amount) or a.symbol == a.funding
                     or (a.funding and a.funding not in symbols)):
@@ -168,7 +197,7 @@ def _compare(body: Request, prices: dict) -> list[dict]:
     holdings = {h.symbol: Fraction(h.amount) * (
         Fraction(prices[h.symbol]["close"]) if h.unit == "shares" else 1
     ) for h in body.holdings}
-    funds = {h.symbol: h.weights for h in body.holdings if isinstance(h, Fund)}
+    funds = {f.symbol: f.weights for f in body.funds()}
     policy = body.policy
     strict = policy.comparison == "strict"
     rows = []
@@ -195,9 +224,9 @@ def _compare(body: Request, prices: dict) -> list[dict]:
             positions[change.symbol] = positions.get(change.symbol, 0) + amount
         total = cash + sum(positions.values())
         indirect = defaultdict(Fraction)
-        for fund, weights in funds.items():
+        for fund in funds.keys() & positions.keys():
             value = positions.pop(fund)
-            for weight in weights:
+            for weight in funds[fund]:
                 indirect[weight.issuer] += value * Fraction(weight.pct) / 100
         exposures = {}
         loss = concentration = Fraction()
@@ -232,13 +261,12 @@ def _check_dates(body: Request):
     if not (body.session == body.holdings_session == session.isoformat()
             and close(session) <= datetime.fromisoformat(body.available_at) <= cutoff):
         raise ValueError("Stale holdings.")
-    for h in body.holdings:
-        if isinstance(h, Fund):
-            dated = day(h.weights_session)
-            end = close(dated)
-            if not (end and 0 <= (session - dated).days <= int(body.policy.max_weight_age_days)
-                    and end <= datetime.fromisoformat(h.weights_available_at) <= cutoff):
-                raise ValueError("Stale weights.")
+    for fund in body.funds():
+        dated = day(fund.weights_session)
+        end = close(dated)
+        if not (end and 0 <= (session - dated).days <= int(body.policy.max_weight_age_days)
+                and end <= datetime.fromisoformat(fund.weights_available_at) <= cutoff):
+            raise ValueError("Stale weights.")
 
 
 def _evidence(saved: dict):

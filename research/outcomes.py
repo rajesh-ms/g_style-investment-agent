@@ -204,6 +204,8 @@ def _prepare(book, root, body, current, now, simulated, *, replay=False):
     if terms.mode == "historical" and terms.feed_id != body.feed_id:
         raise ValueError("Use the registered historical feed.")
     deadline = instant(terms.deadline)
+    if terms.mode == "prospective" and now > deadline:
+        raise ValueError("The evidence deadline has passed.")
     try:
         pins = _prices(root, body.feed_id, terms, terms.start_session, terms.horizon_session,
                        min(now, deadline))
@@ -223,12 +225,46 @@ def _prepare(book, root, body, current, now, simulated, *, replay=False):
     return pins, {"status": "resolved", "score": _score(terms, pins)}
 
 
-def _review(body, current, pins, result):
+def _review(body, current, pins, result, peers=None):
     # Receipt time may advance between review and save, but selected evidence may not.
     evidence = [{k: v for k, v in pin.items() if k != "decision_at"} for pin in pins]
     review = {"inputs": body.model_dump(mode="json"), "parent": current and current["digest"],
               "evidence_digest": fingerprint(evidence), **result}
+    if peers is not None:
+        review.pop("score", None)
+        review["also_resolving"] = peers
     return {**review, "preview_digest": fingerprint(review)}
+
+
+def _peer(review):
+    return {"outcome_id": review["inputs"]["outcome_id"], "feed_id": review["inputs"]["feed_id"],
+            "parent": review["parent"], "evidence_digest": review["evidence_digest"]}
+
+
+def _eligible(book, root, records, now, simulated):
+    """One intake covers all mature forecasts on this clock, independent of target or result."""
+    catalog = sorted(market.catalog(root), key=lambda item: item["feed_id"])
+    for key, record in records.items():
+        terms = record["inputs"]
+        if (record["status"] != "pending" or record["cohort"] != ("simulated" if simulated else "forward")
+                or now < close(day(terms["horizon_session"])) or now > instant(terms["deadline"])):
+            continue
+        for item in catalog:
+            if (item["first_session"] > terms["start_session"] or item["last_session"] < terms["horizon_session"]
+                    or not {terms["symbol"], terms["benchmark"]}.issubset(item["symbols"])):
+                continue
+            feed_id = item["feed_id"]
+            if market.inspect(root, feed_id, terms["symbol"])["provider"] != record["provider"]:
+                continue
+            draft = Resolve(action="resolve", outcome_id=key, feed_id=feed_id)
+            try:
+                pins, result = _prepare(book, root, draft, record, now, simulated)
+            except market.MarketError:
+                # The catalog verified the archive but publication may still be pending.
+                continue
+            if result["status"] != "expired":
+                yield key, (_review(draft, record, pins, result), pins, result)
+                break
 
 
 def _schema(db):
@@ -256,6 +292,8 @@ def _apply(records, event, digest):
 
 def _load(db, book, root):
     records, receipts = {}, {}
+    batch = []
+    previous_clock = None
     head, last_at = None, None
     try:
         for sequence, row in enumerate(db.execute("SELECT * FROM outcome_events ORDER BY sequence"), 1):
@@ -263,7 +301,7 @@ def _load(db, book, root):
             at = instant(event["at"])
             identity = row["submission_id"]
             if (row["sequence"] != sequence or event["sequence"] != sequence
-                    or event["version"] != 1 or event["previous"] != head
+                    or event["version"] not in (1, 2) or event["previous"] != head
                     or event["submission_id"] != identity or (last_at and at < last_at)
                     or fingerprint(event) != row["digest"] or canonical(event) != row["frozen"]):
                 raise IntegrityError
@@ -275,13 +313,31 @@ def _load(db, book, root):
             elif str(body.outcome_id) != event["outcome_id"]:
                 raise IntegrityError
             pins, result = _prepare(book, root, body, current, at, event["simulated"], replay=True)
-            review = _review(body, current, pins, result)
+            peers = None
+            if event["version"] == 2:
+                # Rebuild the reviewed manifest from contiguous pinned events, never today's catalog.
+                if (not isinstance(body, Resolve) or current["cohort"] == "historical"
+                        or not isinstance(event["batch_end"], bool)):
+                    raise IntegrityError
+                if batch and (at != last_at or event["simulated"] != previous_clock):
+                    raise IntegrityError
+                if event["batch_end"]:
+                    peers = batch
+                    batch = []
+            elif batch:
+                raise IntegrityError
+            review = _review(body, current, pins, result, peers)
+            if event["version"] == 2 and not event["batch_end"]:
+                batch.append(_peer(review))
             if (canonical(pins) != canonical(event["pins"]) or canonical(result) != canonical(event["result"])
                     or review["preview_digest"] != event["preview_digest"]):
                 raise IntegrityError
-            head, last_at = row["digest"], at
+            head, last_at, previous_clock = row["digest"], at, event["simulated"]
             record = _apply(records, event, head)
             receipts[identity] = (event, record.copy())
+        high = db.execute("SELECT seq FROM sqlite_sequence WHERE name='outcome_events'").fetchone()
+        if batch or (high[0] if high else 0) != len(receipts):
+            raise IntegrityError
     except (ValueError, LookupError, TypeError, ArithmeticError, OSError) as exc:
         raise IntegrityError from exc
     return records, receipts, last_at, head
@@ -320,7 +376,9 @@ def _summary(records):
             for name in ("forward", "historical", "simulated")}
 
 
-def _as_of(records, now):
+def _as_of(records, now, last_at):
+    if last_at and now < last_at:
+        raise IntegrityError("Server clock precedes the last receipt.")
     # Expiry is implied by the immutable registration. Reads must not append events.
     for record in records.values():
         if (record["status"] == "pending" and record["inputs"]["mode"] == "prospective"
@@ -333,8 +391,9 @@ def summary(book, market_root) -> dict:
     """M11 aggregate only: no record IDs, sources, symbols or private observations."""
     with book.journal.connect() as db:
         _schema(db)
-        records, _, _, _ = _load(db, book, market_root)
-        return _summary(_as_of(records, datetime.now(UTC)))
+        db.execute("BEGIN")
+        records, _, last_at, _ = _load(db, book, market_root)
+        return _summary(_as_of(records, datetime.now(UTC), last_at))
 
 
 def install(router, book, market_root, *, clock=None):
@@ -347,9 +406,10 @@ def install(router, book, market_root, *, clock=None):
             except IntegrityError:
                 raise HTTPException(409, "Outcome history could not be verified.") from None
             now = clock().astimezone(UTC) if clock else datetime.now(UTC)
-            if last_at and now < last_at:
-                raise HTTPException(409, "Server clock precedes the last receipt.")
-            _as_of(records, now)
+            try:
+                _as_of(records, now, last_at)
+            except IntegrityError as exc:
+                raise HTTPException(409, str(exc)) from None
             if not submission:
                 return records
             inputs = submission.model_dump(mode="json", exclude={"submission_id", "preview_digest"})
@@ -362,25 +422,40 @@ def install(router, book, market_root, *, clock=None):
                 return receipt
             key = inputs.get("outcome_id")
             current = records.get(key)
+            batch = {}
+            peers = None
             try:
                 pins, result = _prepare(book, market_root, body, current, now, clock is not None)
+                if isinstance(body, Resolve) and current["cohort"] != "historical":
+                    batch = dict(_eligible(book, market_root, records, now, clock is not None))
+                    selected = batch.pop(key, None)
+                    if selected and selected[0]["inputs"] != inputs:
+                        raise ValueError(f"Use the first eligible reviewed feed: {selected[0]['inputs']['feed_id']}.")
+                    peers = [_peer(review) for review, _, _ in batch.values()]
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from None
             except (LookupError, IntegrityError, OSError):
                 raise HTTPException(409, "Could not verify linked evidence.") from None
-            review = _review(body, current, pins, result)
+            review = _review(body, current, pins, result, peers)
             if not confirm:
                 return review
             if review["preview_digest"] != submission.preview_digest:
                 raise HTTPException(409, "Review the changed forecast again.")
-            event = {"version": 1, "outcome_id": key or str(uuid4()), "at": utc(now),
-                     "sequence": len(receipts) + 1, "submission_id": identity, "previous": head,
-                     "simulated": clock is not None, "preview_digest": review["preview_digest"],
-                     "inputs": inputs, "pins": pins, "result": result}
-            digest = fingerprint(event)
-            db.execute("INSERT INTO outcome_events(submission_id,frozen,digest) VALUES(?,?,?)",
-                       (identity, canonical(event), digest))
-            return _apply(records, event, digest)
+            # Commit the requested receipt last, in the same transaction as its peers.
+            key = key or str(uuid4())
+            batch[key] = (review, pins, result)
+            for sequence, (target, (review, pins, result)) in enumerate(batch.items(), len(receipts) + 1):
+                event = {"version": 1, "outcome_id": target, "at": utc(now),
+                         "sequence": sequence, "submission_id": identity if target == key else str(uuid4()),
+                         "previous": head, "simulated": clock is not None, "preview_digest": review["preview_digest"],
+                         "inputs": review["inputs"], "pins": pins, "result": result}
+                if peers is not None:
+                    event.update(version=2, batch_end=target == key)
+                head = fingerprint(event)
+                db.execute("INSERT INTO outcome_events(submission_id,frozen,digest) VALUES(?,?,?)",
+                           (event["submission_id"], canonical(event), head))
+                _apply(records, event, head)
+            return records[key]
 
     @router.post("/outcomes/preview")
     def preview(body: Draft):

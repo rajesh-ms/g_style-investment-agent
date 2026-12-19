@@ -230,9 +230,21 @@ def test_new_member_cannot_displace_previous_winner_before_publication(tmp_path)
     d["signals"].append({**d["signals"][1], "change_pp": "-1", "available_at": "2025-01-31T21:00:00.000001Z"})
     result = trial(client(tmp_path), d, calendar="week_end", cash="10")["result"]
     assert [r["winner"] for r in result["decisions"]] == ["A", "B", "B", "B"]
+    assert result["decisions"][0]["excluded"] == [{"symbol": "B", "reason": "Not yet a known constituent"}]
     assert result["strategy"]["cash"] == "10.00"
     assert result["strategy"]["ledger"][0]["event"] == "unfunded"
     assert result["benchmark"]["cash"] == "10.00"
+
+
+def test_exit_is_explained_only_from_the_membership_disclosure_cutoff(tmp_path):
+    feed(tmp_path)
+    d = data()
+    d["members"][0].update(known_at="2025-02-07T21:00:00Z", exit=dict(
+        kind="leave", session="2025-02-03", known_at="2025-01-31T20:00:00Z",
+        recovery=None, source="Early exit notice"))
+    decisions = trial(client(tmp_path), d, calendar="week_end")["result"]["decisions"]
+    assert decisions[0]["excluded"] == []
+    assert decisions[1]["excluded"] == [{"symbol": "B", "reason": "Known exit before fill"}]
 
 
 def test_changed_archive_blocks_lock_and_replay(tmp_path):
@@ -259,6 +271,38 @@ def test_truncated_journal_cannot_reopen_holdout(tmp_path):
     assert client(tmp_path).post("/desk/backtests", json=dict(**ref, submission_id=str(uuid4()))).status_code == 409
 
 
+def test_holdout_member_is_absent_from_training_receipts_and_history(tmp_path):
+    feed(tmp_path)
+    api = client(tmp_path)
+    d = data()
+    d["members"][0].update(entered=d["holdout"], known_at="2025-02-28T00:00:00Z", source="Sealed roster")
+    d["signals"][0].update(change_pp="8", source="Sealed observation")
+    frozen = post(api, "/freeze", dataset=d)
+    experiment = frozen["study_id"]
+    plan = post(api, "/preview", experiment_id=experiment, interval="training", rule=rule(threshold_pp="3"))
+    ref = dict(submission_id=str(uuid4()), preview_id=plan["study_id"], preview_digest=plan["snapshot_digest"])
+    saved = post(api, "", **ref)
+    decision = saved["result"]["decisions"][0]
+    assert [(e["symbol"], e["reason"]) for e in decision["excluded"]] == [("A", "Outside threshold")]
+    assert decision["winner"] is None
+
+    reopened = client(tmp_path)
+    assert post(reopened, "", **ref) == saved
+    lock = post(reopened, "/lock", trial_id=saved["study_id"])
+    preview = post(reopened, "/preview", experiment_id=experiment, interval="holdout")
+    history = reopened.get("/desk/backtests").json()["events"]
+    assert len(history) == 5
+    for receipt in [frozen, plan, saved, lock, preview]:
+        path = "/desk/backtests/" + receipt["study_id"]
+        assert reopened.get(path).json() == receipt
+        assert reopened.post(path + "/replay").json() == receipt
+    for receipt in [frozen, plan, saved, lock, preview, *history]:
+        assert '"B"' not in json.dumps(receipt)
+        assert "Sealed" not in json.dumps(receipt)
+    run = post(reopened, "", preview_id=preview["study_id"], preview_digest=preview["snapshot_digest"])
+    assert run["result"]["decisions"][0]["winner"] == "B"
+
+
 def test_no_holdout_observations_in_training_history(tmp_path):
     feed(tmp_path)
     api = client(tmp_path)
@@ -277,6 +321,37 @@ def test_no_holdout_observations_in_training_history(tmp_path):
     run = post(api, "", preview_id=preview["study_id"], preview_digest=preview["snapshot_digest"])
     assert run["result"]["strategy"]["symbol"] == "B"
     assert run["result"]["decisions"][0]["eligible"][0]["source"] == "Sealed revision"
+
+
+def test_training_omits_holdout_entries_and_exits_even_when_announced_early(tmp_path):
+    feed(tmp_path)
+    api = client(tmp_path)
+    d = data()
+    d["members"][0]["entered"] = d["holdout"]
+    d["members"][1]["exit"] = dict(kind="delist", session=d["holdout"], recovery="7",
+                                   known_at="2025-02-27T22:00:00Z", source="Sealed recovery")
+    saved = trial(api, d)
+    history = api.get("/desk/backtests").json()["events"]
+    frozen = api.get("/desk/backtests/" + saved["result"]["experiment_id"]).json()
+    assert history[0]["result"] == frozen["result"]
+    assert frozen["result"]["dataset"]["members"] == [data()["members"][1]]
+    assert saved["result"]["decisions"][0]["excluded"] == []
+    assert saved["result"]["strategy"]["symbol"] == "A"
+
+
+@pytest.mark.parametrize("known_at", ["2025-01-31T21:00:00.000001Z", "2025-02-28T00:00:00Z"])
+def test_member_unknown_at_every_decision_cannot_block_training(tmp_path, known_at):
+    late_action = action("B", "2025-02-03", "dividend", "1")
+    late_action["available_at"] = "2025-02-03T18:00:00Z"
+    feed(tmp_path, actions=[late_action])
+    d = data()
+    d["members"][0].update(known_at=known_at, exit=dict(
+        kind="leave", session="2025-02-03", known_at="2025-01-31T20:00:00Z",
+        recovery=None, source="Early exit notice"))
+    saved = trial(client(tmp_path), d)
+    assert saved["status"] == "verified", saved["result"].get("reason")
+    assert saved["result"]["decisions"][0]["excluded"] == []
+    assert saved["result"]["strategy"]["value"] == "117.00"
 
 
 def test_example_eod_desk_path(tmp_path):

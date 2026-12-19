@@ -22,6 +22,15 @@ $7,700 and the loss rises to $910. The 15% cap excludes the higher score.
 Choose **Revise portfolio** and set **Purchase 1 (USD)** to `300` to test
 equality. **Open parent portfolio** returns to the unchanged original.
 
+To try a first fund purchase, start from the fictional example. Remove
+holding 2, change holding 1 to 14 shares and cash to `8600`. Name the
+alternative **Buy fund**, choose `EXAMPLE-INDEX`, select **Fund** and
+enter `1000` USD. Keep cash funding and zero cost. Enter the May 2, 2025
+weights session, availability at 22:00 UTC that day, and the same 40% and
+60% weights above. No change has $1,400 of EXAMPLE-02 (14%). The fund
+adds $400, so the proposed 18% exceeds the 15% cap. After the purchase,
+cash would be $7,600 and downside loss $960.
+
 ## Enter a portfolio
 
 1. Choose a reviewed personal **Price feed** from the local catalog. Enter
@@ -35,18 +44,24 @@ equality. **Open parent portfolio** returns to the unchanged original.
    (USD)**. Use as-traded units at the close. Market values are supplied
    marks, not verified balances. For a fund, enter its weights session,
    UTC availability and **Add issuer** for each constituent. A fund requires
-   complete, unique weights totaling 100%. Publication must be at or after
+   complete, unique, positive weights totaling 100%. Publication must be at or after
    that session's close and at or before the cutoff. Nested funds are not
    supported. Consolidate share classes and identifiers before use: one
-   symbol denotes one issuer. New purchase symbols denote direct issuers;
-   only funds already represented with weights can be increased.
+   symbol denotes one issuer or one fund.
 3. Use **Add alternative** to compare independent purchases. Enter a unique
    name, purchase symbol, USD amount, **Funding** (cash or sell one holding),
    fixed total cost in USD and score. The source covers amount **plus**
    cost. No splitting, borrowing, shorting or selling the purchase target.
    Fractional units are assumed. An unfunded proposal has a veto and no
    after figures; other alternatives still run.
-4. Enter one **Stressed issuer**, **Issuer loss (%)** and **Other issuers’
+
+   **Purchase type** is locked for a held symbol. For a new symbol, choose
+   **Direct issuer** or **Fund** explicitly. The price feed does not verify
+   the type. New funds need the same dated coverage as held funds. Changing
+   the purchase symbol clears the previous selection and weights. If two
+   alternatives buy the same new symbol, use the same type and, for a fund,
+   the same dates and issuer percentages in both.
+4. Enter one **Stressed issuer** (not a fund), **Issuer loss (%)** and **Other issuers’
    loss (%)**. Cash loses nothing. These are assumptions, not projections.
 5. Enter **Policy name**, **Policy version**, **Objective**, **Horizon**,
    **Benchmark**, **Maximum fund weight age (days)** (calendar days from
@@ -123,6 +138,32 @@ choices are `comparison: "strict"`, `ranking: "lowest_loss"` and
 `tie: "prefer_no_change"`. Use a prior portfolio ID in the same workspace
 as `parent_id` for a linked revision.
 
+For a held symbol, omit `kind` and all weight fields on the alternative,
+as above. The holding is the sole source of classification and weights.
+For an unheld symbol, supply `kind: "direct"` without weight fields or
+`kind: "fund"` with `weights_session`, `weights_available_at` and `weights`.
+For the first fund purchase example, replace `cash`, `holdings` and
+`alternatives` in the body above with these values:
+
+```json
+{
+  "cash": "8600",
+  "holdings": [{"symbol": "EXAMPLE-02", "kind": "direct", "unit": "shares", "amount": "14"}],
+  "alternatives": [
+    {"name": "Buy fund", "symbol": "EXAMPLE-INDEX", "kind": "fund", "amount": "1000",
+     "cost": "0", "funding": null, "score": "9",
+     "weights_session": "2025-05-02", "weights_available_at": "2025-05-02T22:00:00Z",
+     "weights": [{"issuer": "EXAMPLE-02", "pct": "40"}, {"issuer": "EXAMPLE-03", "pct": "60"}]}
+  ]
+}
+```
+
+An omitted type for a new symbol, conflicting disclosures, or a fund
+appearing as a constituent anywhere in the comparison blocks preview and
+submission (422). The same session, publication and age checks apply to
+all funds, even if a purchase would be unfunded. A new fund contributes
+exposure only in alternatives that buy it, never in **No change**.
+
 Preview returns `inputs`, `prices` by symbol, `provider`, `source_sha256`,
 `market_digest`, `policy_digest` and `preview_digest`. Post the same inputs
 plus `preview_digest` and a fresh UUID `submission_id` to
@@ -147,3 +188,6 @@ strictly better eligible rows. A breaching baseline remains visible.
 archived closes for the frozen cutoff and session, compare all snapshots,
 verify any parent and recompute results. Missing or altered evidence blocks
 display. Never refresh a saved comparison with a replacement feed.
+Older records with unclassified purchases of unheld symbols cannot be
+verified. Re-enter them as a new comparison with explicit types; the
+original journal entries are not rewritten.

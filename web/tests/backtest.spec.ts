@@ -11,6 +11,34 @@ async function reserve(page: Page) {
   await expect(page.getByLabel("Rule name")).toHaveValue("Fictional margin change");
 }
 
+test("only a verified empty catalog prompts an import; failures leave history available", async ({ page }) => {
+  await reserve(page);
+  const history = page.getByRole("region", { name: "Trial history" });
+  const prompt = page.getByText(/Import a reviewed price feed locally/);
+  const alert = page.getByRole("main").getByRole("alert");
+  let catalog: { status: number; json: unknown } = {
+    status: 409, json: { detail: "Market catalog could not be verified." },
+  };
+  await page.route("**/api/desk/market/catalog", route => route.fulfill(catalog));
+  await page.goto("/?tool=backtest");
+  await expect(alert).toContainText(/catalog/i);
+  await expect(prompt).toHaveCount(0);
+  await expect(button(page, "Freeze intervals")).toBeDisabled();
+  await expect(history.getByRole("link", { name: /freeze/ })).toBeVisible();
+
+  catalog = { status: 200, json: { feeds: [null] } };
+  await page.reload();
+  await expect(alert).toContainText(/catalog/i);
+  await expect(prompt).toHaveCount(0);
+  await expect(button(page, "Freeze intervals")).toBeDisabled();
+
+  catalog = { status: 200, json: { feeds: [] } };
+  await page.reload();
+  await expect(prompt).toBeVisible();
+  await expect(alert).toHaveCount(0);
+  await expect(button(page, "Freeze intervals")).toBeDisabled();
+});
+
 test("edit, review and reconcile a saved simulation with the reviewed market feed", async ({ page }) => {
   await reserve(page);
   await button(page, "Preview trial").press("Enter");
@@ -55,5 +83,11 @@ test("reject a variant, lock another and distinguish later exploration on a phon
   await button(page, "Preview trial").click();
   await button(page, "Confirm simulation").click();
   await expect(result(page)).toContainText("Already seen");
+  const movements = result(page).getByRole("region", { name: "Strategy cash movements" });
+  await expect(result(page).getByText(/Scroll horizontally/).first()).toBeVisible();
+  const session = movements.getByRole("columnheader", { name: "Session" });
+  const left = await session.evaluate(th => th.getBoundingClientRect().left);
+  await movements.evaluate(div => { div.scrollLeft = div.scrollWidth; });
+  expect(await session.evaluate(th => th.getBoundingClientRect().left)).toBeCloseTo(left, 0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
 });

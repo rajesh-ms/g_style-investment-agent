@@ -1,6 +1,6 @@
-import { test as base, expect } from "@playwright/test";
+import { test as base } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { existsSync, renameSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 export { expect, type Page } from "@playwright/test";
@@ -8,12 +8,12 @@ export { expect, type Page } from "@playwright/test";
 const root = path.resolve(__dirname, "../..");
 const python = path.join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
 
-// The shared API runs one test at a time. Each test owns its archive and journal.
-export const test = base.extend<{ journal: void }>({
-  journal: [async ({}, use, info) => {
-    const db = path.join(info.project.outputDir, "active.sqlite3");
-    const archive = path.join(info.project.outputDir, "active-archive");
-    expect(existsSync(db) || existsSync(archive)).toBe(false);
+// A last background read can outlive its page. Never reuse a test's database name.
+export const test = base.extend<{ journal: string }>({
+  journal: [async ({ context, baseURL }, use, info) => {
+    const identity = randomUUID().replaceAll("-", "");
+    const folder = path.join(root, "web", "test-results", identity);
+    const archive = path.join(folder, "archive");
     const sets = /comparison|learning/.test(info.file) ? ["example-02", "example-03", "example-04"] : ["example-02"];
     for (const id of sets) {
       execFileSync(python, [
@@ -25,11 +25,7 @@ export const test = base.extend<{ journal: void }>({
         "-m", "research.market", "import", "fixtures/market/manifest.json", "--archive", archive,
       ], { cwd: root });
     }
-    try {
-      await use();
-    } finally {
-      if (existsSync(db)) renameSync(db, info.outputPath("research.sqlite3"));
-      renameSync(archive, info.outputPath("archive"));
-    }
+    await context.addCookies([{ name: "test_journal", value: identity, url: baseURL!, httpOnly: true }]);
+    await use(path.join(folder, "research.sqlite3"));
   }, { auto: true }],
 });

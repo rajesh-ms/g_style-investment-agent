@@ -13,14 +13,8 @@ export default defineConfig({
   webServer: [
     {
       cwd: root,
-      command: `"${python}" -m uvicorn research.api:app --host 127.0.0.1 --port 8102`,
+      command: `"${python}" -m uvicorn desk_server:app --app-dir web/tests --host 127.0.0.1 --port 8102`,
       env: {
-        RESEARCH_DB: path.join(root, "web", "test-results", "active.sqlite3"),
-        RESEARCH_ARCHIVE: path.join(root, "web", "test-results", "active-archive"),
-        RESEARCH_MARKET: path.join(root, "web", "test-results", "active-archive"),
-        RESEARCH_FILING_SET: "example-02",
-        RESEARCH_COMPARISON_SETS: "example-02,example-03,example-04",
-        RESEARCH_REVIEWS: path.join(root, "fixtures", "filings"),
         RESEARCH_COPILOT_KEY_FILE: "",
         RESEARCH_MODEL: "gpt-6.3-astra",
       },

@@ -1,6 +1,8 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from uuid import uuid4
 
 import pytest
@@ -101,6 +103,135 @@ def test_failed_trials_count(client, monkeypatch, tmp_path):
 def selection(claim):
     return {"arguments": {"claim": claim},
             "usage": {"calls": 1, "tokens": 7, "cost": None, "latency_ms": 1}}
+
+
+def test_restart_keeps_failed_trial_and_never_resends_interrupted_trial(client, tmp_path, monkeypatch):
+    body = confirm(client, {"comparison_id": case(client)["study_id"], "mode": "copilot", "repetitions": 1})
+
+    def crash(**payload):
+        if "unique leader" in payload["question"]:
+            raise provider.ProviderError("fictional transport details")
+        raise RuntimeError("fictional interruption")
+
+    monkeypatch.setattr(provider, "call_tool", crash)
+    with pytest.raises(RuntimeError, match="fictional interruption"):
+        client.post(URL, json=body)
+
+    sent = []
+
+    def resume(**payload):
+        sent.append(payload["question"])
+        return selection("both")
+
+    monkeypatch.setattr(provider, "call_tool", resume)
+    with desk(tmp_path) as reopened:
+        study = post(reopened, URL, body)
+        result = study["result"]
+        assert [t["reason"] for t in result["trials"]] == ["provider_failure", "interrupted", None, None]
+        assert len(sent) == 10  # Only targeted and challenger remain.
+        assert result["attempts"] == 4 and result["failures"] == 2 and result["covered"] == 2
+        interrupted = result["trials"][1]
+        assert interrupted["status"] == "failed" and interrupted["grade"]["cause"] == "execution"
+        assert "interrupted" in interrupted["grade"]["finding"]
+        assert result["calls"] is result["latency_ms"] is None
+        assert "fictional transport" not in json.dumps(study)
+    monkeypatch.setattr(provider, "call_tool", lambda **_: pytest.fail("sent on offline read"))
+    with desk(tmp_path) as offline:
+        url = f"/desk/studies/{study['study_id']}"
+        assert offline.get(url).json() == offline.post(url + "/replay").json() == study
+        assert post(offline, URL, body) == study
+
+
+def test_concurrent_desks_do_not_take_over_an_active_dispatch(client, tmp_path, monkeypatch):
+    body = confirm(client, {"comparison_id": case(client)["study_id"], "mode": "copilot", "repetitions": 1})
+    started, release = Event(), Event()
+    sent = []
+
+    def choose(**payload):
+        sent.append(payload["question"])
+        if "unique leader" in payload["question"]:
+            started.set()
+            assert release.wait(10)
+        return selection("both")
+
+    monkeypatch.setattr(provider, "call_tool", choose)
+    with desk(tmp_path) as other, ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(post, client, URL, body)
+        assert started.wait(10)
+        try:
+            pending, = other.get(URL + "/context").json()["unfinished"]
+            assert pending["scheduled"] == 4 and pending["recorded"] == 0
+            assert pending["preview_digest"] == body["preview_digest"]
+            assert pending["unconfirmed"] == {"case": 1, "repetition": 1, "protocol": "single"}
+            retry = pool.submit(post, other, URL, body)
+            with pytest.raises(TimeoutError):
+                retry.result(timeout=1)
+        finally:
+            release.set()
+        study = first.result()
+        assert retry.result() == study
+        assert study["result"]["failures"] == 0 and len(sent) == 13
+
+
+def test_journal_shows_locked_work_and_rechecks_before_resuming(client, tmp_path, monkeypatch):
+    draft = {"comparison_id": case(client)["study_id"], "mode": "copilot", "repetitions": 1}
+    body = confirm(client, draft)
+
+    def stop(**payload):
+        if "unique leader" in payload["question"]:
+            return selection("base")
+        raise RuntimeError("fictional model output")
+
+    monkeypatch.setattr(provider, "call_tool", stop)
+    with pytest.raises(RuntimeError):
+        client.post(URL, json=body)
+    monkeypatch.setattr(provider, "call_tool", lambda **_: pytest.fail("unauthorized retry"))
+    with desk(tmp_path) as reopened:
+        pending, = reopened.get(URL + "/context").json()["unfinished"]
+        assert pending["submission_id"] == body["submission_id"]
+        assert pending["preview_digest"] == body["preview_digest"]
+        assert pending["scheduled"] == 4 and pending["recorded"] == 1
+        assert pending["unconfirmed"] == {"case": 1, "repetition": 1, "protocol": "parallel"}
+        assert "fictional model output" not in json.dumps(pending)
+        other = confirm(reopened, draft | {"calls": 3})
+        post(reopened, URL, other | {"submission_id": body["submission_id"]}, 409)
+        monkeypatch.setenv("RESEARCH_MODEL", "changed")
+        post(reopened, URL, body, 409)
+        assert reopened.get(URL + "/context").json()["unfinished"] == [pending]
+        monkeypatch.setenv("RESEARCH_MODEL", "fictional-model-v3")
+        monkeypatch.setattr(provider, "call_tool", lambda **_: selection("both"))
+        result = post(reopened, URL, body)["result"]
+        assert result["trials"][0]["grade"]["selected"] == ["base"]
+        assert result["trials"][1]["reason"] == "interrupted"
+        assert reopened.get(URL + "/context").json()["unfinished"] == []
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_truncated_journal_never_permits_redispatch_or_unverified_replay(client, tmp_path, monkeypatch, complete):
+    body = confirm(client, {"comparison_id": case(client)["study_id"], "mode": "copilot", "repetitions": 1})
+
+    def choose(**payload):
+        if not complete and "unique leader" not in payload["question"]:
+            raise RuntimeError("stop")
+        return selection("both")
+
+    monkeypatch.setattr(provider, "call_tool", choose)
+    if complete:
+        study = post(client, URL, body)
+    else:
+        with pytest.raises(RuntimeError):
+            client.post(URL, json=body)
+    # Incomplete journal restore: the final dispatch or outcome is absent.
+    with Journal(tmp_path / "journal.db").connect() as db:
+        db.execute("DELETE FROM learning_events WHERE seq=(SELECT MAX(seq) FROM learning_events)")
+    sent = []
+    monkeypatch.setattr(provider, "call_tool", lambda **p: sent.append(p) or selection("both"))
+    with desk(tmp_path) as reopened:
+        assert reopened.post(URL, json=body).status_code == 409
+        if complete:
+            url = f"/desk/studies/{study['study_id']}"
+            assert reopened.get(url).status_code == reopened.post(url + "/replay").status_code == 409
+        assert not sent
 
 
 def test_lucky_leader_does_not_hide_a_regression_against_its_own_baseline(client, monkeypatch):

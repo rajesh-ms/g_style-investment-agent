@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import socket
+from threading import Event, Thread
+from time import monotonic
 from unittest.mock import Mock
 
 import pytest
@@ -258,6 +260,33 @@ def test_exhausted_or_invalid_timeout_never_starts_a_request(bridge, timeout):
     with pytest.raises(provider.ProviderError):
         provider.select_tool(QUESTION, **OPTIONS, timeout=timeout)
     assert not key.called and not connect.called
+
+
+def test_slow_continuous_response_is_cancelled_at_the_total_deadline(bridge):
+    _, _, connect, _ = bridge
+    client, peer = socket.socketpair()
+    connect.return_value = client
+    closed = Event()
+
+    def trickle():
+        with peer:
+            peer.settimeout(2)
+            peer.recv(8192)
+            try:
+                peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 60\r\n\r\n")
+                for _ in range(60):
+                    peer.sendall(b" ")
+                    closed.wait(0.02)
+            except OSError:
+                closed.set()
+
+    thread = Thread(target=trickle, daemon=True)
+    thread.start()
+    start = monotonic()
+    with pytest.raises(provider.ProviderError, match="timed out"):
+        provider.select_tool(QUESTION, **OPTIONS, timeout=0.2)
+    assert monotonic() - start < 0.95
+    assert closed.wait(0.5)
 
 
 def test_comparison_cannot_silently_ignore_a_reference_constraint(bridge):

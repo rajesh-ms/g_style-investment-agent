@@ -9,7 +9,8 @@ only. A simulated fill or a voluntarily reported observation is not an order.
 `from research import outcomes` then `outcomes.summary(book, market_root)`
 returns a JSON-ready dict. Pass the same StudyBook (with setups installed)
 and archive Path as `outcomes.install(router, book, market_root)`. No model,
-network, owner action or event append. A failed replay raises
+network, owner action or event append. A failed replay or a server clock
+earlier than the last receipt raises
 `research.journal.IntegrityError`; report unavailable, not zero.
 
 Top-level keys **forward**, **historical**, **simulated** each contain:
@@ -49,7 +50,10 @@ the server clock. The router uses its configured clock.
 `GET /desk/outcomes` returns `{records, summary}`; each navigation row
 contains `outcome_id, symbol, horizon_session, cohort, status`. The summary
 alone is the M11 projection. Use `GET /desk/outcomes/{outcome_id}` or
-`POST /desk/outcomes/{outcome_id}/replay` to reverify the history. A receipt
+`POST /desk/outcomes/{outcome_id}/replay` to reverify the history. The digest
+identifies the last event, not the time-dependent status. Replay replaces
+the displayed projection and refreshes the scorecard even if the digest
+matches. A receipt
 includes `inputs`, `registered_at`, `initial_digest`, `provider`, optional
 `setup_digest`, `cohort`, `status`, `sequence`, `digest`, `history`, and
 when applicable `reason`, `score`, and `actual_net_return`. Keep receipts,
@@ -106,18 +110,37 @@ Subsequent drafts use that receipt's UUID:
 - `prospective` requires a start date strictly after the UTC registration
   date and no already catalogued as-of observations reaching the window
   for either symbol. Import the later reviewed export under a new ID from
-  the same provider. **Confirm resolution by the deadline**, inclusive.
-  Afterward, an unconfirmed prospective record reads as expired, even if an
-  earlier preview existed. This is derived from the frozen deadline, with
-  no background scheduler. Rehearsal and real clocks cannot exchange writes.
+  the same provider. **Confirm evidence intake by the deadline**, inclusive.
+  The archive records publication times, not a trusted local import time.
+  A file on disk or a preview alone is not an intake receipt. Without
+  on-time intake, the forecast reads as expired after the deadline. Reads
+  never append events. There is no background scheduler.
+- A prospective resolution preview withholds scores. It lists the other
+  eligible registrations in `also_resolving` with their IDs, selected feeds,
+  parent digests and evidence digests. Confirmation admits evidence for **all**
+  pending forecasts on the same clock whose horizons have closed, deadlines
+  have not passed and matched evidence is available. This includes forecasts
+  never individually previewed. Neither historical simulations nor forecasts
+  on the other clock are included.
+- For each forecast use the first complete eligible as-of feed in ascending
+  feed ID order from its registered provider, covering both symbols and the
+  full window. Choosing a different or incomplete feed cannot displace it.
+  If the selected evidence or eligible group changes before confirmation,
+  review again. Confirming once appends the whole group atomically, with a
+  separate pinned receipt per forecast. For example, a hit and miss at 0.8
+  count together: mean Brier = (0.04 + 0.64) / 2 = 0.34. Later imports cannot
+  change either receipt. Replaying verifies the original group from its
+  pins, not the current catalog. Earlier individual receipts still replay.
 - Before the horizon or before all matched prices are available, resolution
   is refused. Missing evidence at the deadline expires; a corporate action
   in either window causes abstention. No skipping, adjusted fills or later
   closes. The latest revision published by the cutoff wins. Unavailable or
   altered archived sources block verification of the ledger.
-- Confirmations serialize in SQLite. Sequence numbers, UTC times, previous
+- Confirmations serialize in SQLite. Sequence numbers, the SQLite sequence
+  high-water mark, UTC times, previous
   event digest, per-record parent, evidence and calculation are checked on
-  replay. Clock regression behind a recorded receipt blocks the router.
+  replay. Clock regression behind a recorded receipt blocks both the desk
+  and Learning. A truncated event stream is unavailable, not pending.
   This assumes a trusted local clock, intact journal and honest reviewed
   imports, not protection against an administrator changing or concealing
   inputs. XNYS coverage currently ends in 2026.

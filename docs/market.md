@@ -1,5 +1,16 @@
 # Offline daily price evidence (M06)
 
+The default archive root is `.local/prices`, overridden by `RESEARCH_MARKET`.
+To check a permitted historical reconstruction without known publication
+times, place the reviewed export and manifest in a private directory. Add
+an independent `expected.json` with `feed_id`, `symbol`, `decision_at`,
+`first_session`, `last_session`, `source_sha256`, ordered `closes` as decimal
+strings and ordered `volumes` as integers. Set `RESEARCH_MARKET_CHECK_DIR`
+to its absolute path and run `python -m pytest tests/test_workflow_checks.py
+-k private_history_import -q` from the repository root. Require a pass with
+no skip. The check imports and reopens the data, reconciles the observations
+and verifies refusal of a point-in-time request.
+
 Run from the repository root with Python 3.12. Use the **same archive root**
 as the desk. No download, subscription or vendor terms acceptance occurs.
 

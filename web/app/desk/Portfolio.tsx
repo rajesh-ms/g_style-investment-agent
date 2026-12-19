@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { request } from "../research";
+import { Metric } from "./Metric";
 import styles from "./portfolio.module.css";
 
 const route = "/?tool=portfolio";
@@ -11,13 +12,13 @@ const utc = (time: string) => time.replace("T", " ").replace(/Z$/, " UTC");
 const focus = (node: HTMLElement | null) => node?.focus();
 type Feed = { feed_id: string; label: string; symbols: string[]; first_session: string; last_session: string };
 type Weight = { issuer: string; pct: string };
-type Holding = { symbol: string; amount: string; unit: string } & (
-  { kind: "direct" } |
-  { kind: "fund"; weights_session: string; weights_available_at: string; weights: Weight[] }
-);
-type Alternative = {
+type Fund = { kind: "fund"; weights_session: string; weights_available_at: string; weights: Weight[] };
+type Instrument = { kind: "direct" } | Fund;
+type Holding = { symbol: string; amount: string; unit: string } & Instrument;
+type Purchase = {
   name: string; symbol: string; funding: string | null; amount: string; cost: string; score: string;
 };
+type Alternative = Purchase & (Instrument | { kind?: undefined });
 type Policy = {
   name: string; version: string; objective: string; horizon: string; benchmark: string; cap_pct: string;
   cash_floor: string; loss_limit_pct: string; comparison: string; ranking: string; tie: string;
@@ -95,9 +96,9 @@ function field(label: string, value: string, change: (s: string) => void,
   </label>;
 }
 
-function select(label: string, value: string, options: string[][], change: (s: string) => void) {
+function select(label: string, value: string, options: string[][], change: (s: string) => void, disabled = false) {
   return <label>{label}
-    <select required value={value} onChange={e => change(e.target.value)}>
+    <select required disabled={disabled} value={value} onChange={e => change(e.target.value)}>
       <option value="">Choose</option>
       {options.map(([id, name], i) => <option key={i} value={id}>{name}</option>)}
     </select>
@@ -108,33 +109,46 @@ function replace<T>(items: T[], index: number, next: T) {
   return items.map((item, i) => index === i ? next : item);
 }
 
+const instrumentTypes = [["direct", "Direct issuer"], ["fund", "Fund"]];
+const emptyFund = (): Fund => ({
+  kind: "fund", weights_session: "", weights_available_at: "", weights: [{ issuer: "", pct: "" }],
+});
+
+function purchaseOnly({ name, symbol, funding, amount, cost, score }: Alternative): Purchase {
+  return { name, symbol, funding, amount, cost, score };
+}
+
 function HoldingFields({ holding: h, n, update }: { holding: Holding; n: number; update: (h: Holding) => void }) {
   const title = `Holding ${n}`;
   return <>
     <div className={styles.fields}>
       {field(`${title} symbol`, h.symbol, symbol => update({ ...h, symbol }), "symbol")}
-      {select(`${title} type`, h.kind, [["direct", "Direct issuer"], ["fund", "Fund"]], kind => {
+      {select(`${title} type`, h.kind, instrumentTypes, kind => {
         const { symbol, amount, unit } = h;
         update(kind === "direct" ? { symbol, amount, unit, kind } :
-          { symbol, amount, unit, kind: "fund", weights_session: "", weights_available_at: "",
-            weights: [{ issuer: "", pct: "" }] });
+          { symbol, amount, unit, ...emptyFund() });
       })}
       {select(`${title} unit`, h.unit, [["shares", "Shares"], ["usd", "Market value (USD)"]],
         unit => update({ ...h, unit }))}
       {field(`${title} amount`, h.amount, amount => update({ ...h, amount }), "decimal")}
     </div>
-    {h.kind === "fund" && <>
+    {h.kind === "fund" && <FundFields title={`Fund ${n}`} fund={h} update={fund => update({ ...h, ...fund })} />}
+  </>;
+}
+
+function FundFields({ title, fund: h, update }: { title: string; fund: Fund; update: (fund: Fund) => void }) {
+  return <div role="group" aria-label={`${title} constituents`}>
       <div className={styles.fields}>
-        {field(`Fund ${n} weights session`, h.weights_session, weights_session => update({ ...h, weights_session }), "date")}
-        {field(`Fund ${n} available (UTC)`, h.weights_available_at,
+        {field(`${title} weights session`, h.weights_session, weights_session => update({ ...h, weights_session }), "date")}
+        {field(`${title} available (UTC)`, h.weights_available_at,
           weights_available_at => update({ ...h, weights_available_at }), "datetime-local")}
       </div>
-      <p>List every underlying issuer once. Weights must total 100%.</p>
+      <p>List each underlying issuer once. Use positive weights totaling 100%. Nested funds aren’t supported.</p>
       {h.weights.map((weight, i) => {
         const set = (w: Weight) => update({ ...h, weights: replace(h.weights, i, w) });
         return <div className={styles.fields} key={i}>
-          {field(`Fund ${n} issuer ${i + 1}`, weight.issuer, issuer => set({ ...weight, issuer }), "symbol")}
-          {field(`Fund ${n} weight ${i + 1} (%)`, weight.pct, pct => set({ ...weight, pct }), "decimal")}
+          {field(`${title} issuer ${i + 1}`, weight.issuer, issuer => set({ ...weight, issuer }), "symbol")}
+          {field(`${title} weight ${i + 1} (%)`, weight.pct, pct => set({ ...weight, pct }), "decimal")}
         </div>;
       })}
       <div className="row">
@@ -143,8 +157,7 @@ function HoldingFields({ holding: h, n, update }: { holding: Holding; n: number;
         {h.weights.length > 1 && <button type="button" className="link"
           onClick={() => update({ ...h, weights: h.weights.slice(0, -1) })}>Remove last issuer</button>}
       </div>
-    </>}
-  </>;
+  </div>;
 }
 
 function importPortfolio(text: string, draft: Inputs): Inputs {
@@ -159,7 +172,10 @@ function importPortfolio(text: string, draft: Inputs): Inputs {
     strings(h, ["kind", "symbol", "unit", "amount"]);
     const { symbol, unit, amount } = h;
     if (!["shares", "usd"].includes(unit)) throw new Error();
-    if (h.kind === "direct") return { kind: h.kind, symbol, unit, amount };
+    if (h.kind === "direct") {
+      if ("weights" in h || "weights_session" in h || "weights_available_at" in h) throw new Error();
+      return { kind: h.kind, symbol, unit, amount };
+    }
     if (h.kind !== "fund" || !Array.isArray(h.weights) || !h.weights.length || h.weights.length > 500)
       throw new Error();
     strings(h, ["weights_session", "weights_available_at"]);
@@ -248,14 +264,22 @@ function Editor({ input, feeds, edit, swap, load }: {
       <legend>Funded alternatives</legend>
       <p>Each purchase starts from the same portfolio. The selected source covers the purchase and its cost.
         Enter your own scores on one scale, including no change.</p>
+      <p>Held symbols use their existing type and fund weights. For a new symbol, choose its type.
+        Use the same type and dated weights each time you buy it.</p>
       {alternatives.map((a, i) => {
-        const change = (patch: Partial<Alternative>) =>
-          update({ alternatives: replace(alternatives, i, { ...a, ...patch }) });
+        const set = (next: Alternative) => update({ alternatives: replace(alternatives, i, next) });
+        const change = (patch: Partial<Purchase>) => set({ ...a, ...patch });
+        const held = holdings.find(h => h.symbol && h.symbol === a.symbol);
         const n = i + 1;
         return <div key={i} className={styles.entry}>
-          <div className={styles.fields}>
+          <div className={`${styles.fields} ${styles.purchase}`}>
             {field(`Alternative ${n} name`, a.name, name => change({ name }))}
-            {select(`Purchase ${n} symbol`, a.symbol, symbols, symbol => change({ symbol }))}
+            {select(`Purchase ${n} symbol`, a.symbol, symbols, symbol => set({ ...purchaseOnly(a), symbol }))}
+            {select(`Purchase ${n} type`, held?.kind ?? a.kind ?? "", instrumentTypes, kind => {
+              const base = purchaseOnly(a);
+              if (kind === "fund") set({ ...base, ...emptyFund() });
+              else set(kind === "direct" ? { ...base, kind } : base);
+            }, !!held || !a.symbol)}
             {field(`Purchase ${n} (USD)`, a.amount, amount => change({ amount }), "decimal")}
             {select(`Funding ${n}`, a.funding ?? "_cash",
               [["_cash", "Cash"], ...holdings.filter(h => h.symbol).map(h => [h.symbol, `Sell ${h.symbol}`])],
@@ -263,6 +287,7 @@ function Editor({ input, feeds, edit, swap, load }: {
             {field(`Cost ${n} (USD)`, a.cost, cost => change({ cost }), "decimal")}
             {field(`Score ${n}`, a.score, score => change({ score }), "decimal")}
           </div>
+          {a.kind === "fund" && <FundFields title={`Purchase ${n}`} fund={a} update={fund => set({ ...a, ...fund })} />}
           {alternatives.length > 1 && <button type="button" className="link"
             onClick={() => update({ alternatives: alternatives.filter((_, j) => i !== j) })}>Remove alternative {n}</button>}
         </div>;
@@ -272,7 +297,7 @@ function Editor({ input, feeds, edit, swap, load }: {
     </fieldset>
     <fieldset>
       <legend>Shared downside scenario</legend>
-      <p>Enter losses as positive percentages. Cash is unchanged.</p>
+      <p>Stress an issuer, not a fund. Enter losses as positive percentages. Cash is unchanged.</p>
       <div className={styles.fields}>
         {field("Stressed issuer", d.issuer, issuer => update({ downside: { ...d, issuer } }), "symbol")}
         {field("Issuer loss (%)", d.loss_pct, loss_pct => update({ downside: { ...d, loss_pct } }), "decimal")}
@@ -311,6 +336,12 @@ function Editor({ input, feeds, edit, swap, load }: {
   </>;
 }
 
+function instrumentSummary(instrument: Instrument) {
+  if (instrument.kind === "direct") return "Direct issuer";
+  return `Fund weights on ${instrument.weights_session}, available ${utc(instrument.weights_available_at)}: ` +
+    instrument.weights.map(w => `${w.issuer} ${w.pct}%`).join(", ");
+}
+
 function Review({ evidence }: { evidence: Evidence }) {
   const { inputs: i, prices } = evidence;
   const { policy: p, downside: d } = i;
@@ -321,15 +352,15 @@ function Review({ evidence }: { evidence: Evidence }) {
       No change score: {i.no_change_score}.</p>
     {i.holdings.map(h => <p key={h.symbol}>
       <strong>{h.symbol}</strong> · {h.amount} {h.unit === "shares" ? "shares" : "USD"}
-      {h.kind === "fund" && <> · Fund weights on {h.weights_session}, available {utc(h.weights_available_at)}:
-        {" "}{h.weights.map(w => `${w.issuer} ${w.pct}%`).join(", ")}</>}
+      {" · "}{instrumentSummary(h)}
     </p>)}
     <h3>As-traded closes · {i.session} · {evidence.provider} · {i.feed_id}</h3>
     {Object.values(prices).map(q => <p key={q.symbol}>{q.symbol}: {q.close} USD · Revision {q.revision} ·
       Available {utc(q.available_at)}</p>)}
     <h3>Purchases and funding</h3>
     {i.alternatives.map(a => <p key={a.name}><strong>{a.name}</strong> · {a.amount} USD of {a.symbol} plus
-      {" "}{a.cost} USD cost from {a.funding ? `selling ${a.funding}` : "cash"} · Score {a.score}</p>)}
+      {" "}{a.cost} USD cost from {a.funding ? `selling ${a.funding}` : "cash"} · Score {a.score}
+      {" · "}{a.kind ? instrumentSummary(a) : "Uses existing holding"}</p>)}
     <h3>{p.name} · Version {p.version}</h3>
     <p>{p.objective} · Horizon: {p.horizon} · Benchmark: {p.benchmark}</p>
     <p>Issuer cap {p.cap_pct}%, cash floor {p.cash_floor} USD, loss limit {p.loss_limit_pct}%.
@@ -360,10 +391,13 @@ function Statement({ study }: { study: Study }) {
           <th scope="col">Largest issuer</th><th scope="col">Cash</th><th scope="col">Total</th>
           <th scope="col">Downside loss</th></tr></thead>
         <tbody>{rows.map(r => <tr key={r.name}>
-          <th scope="row">{r.name}</th><td>{r.score}</td><td>{r.rank ?? "Veto"}</td>
-          <td>{r.concentration_pct === null ? "—" : `${r.concentration_pct}%`}</td>
-          <td>{r.cash ?? "—"}</td><td>{r.total ?? "—"}</td>
-          <td>{r.loss === null ? "—" : `${r.loss} (${r.loss_pct}%)`}</td>
+          <th scope="row">{r.name}</th>
+          <Metric label="Score">{r.score}</Metric>
+          <Metric label="Rank">{r.rank ?? "Veto"}</Metric>
+          <Metric label="Largest issuer">{r.concentration_pct === null ? "—" : `${r.concentration_pct}%`}</Metric>
+          <Metric label="Cash">{r.cash ?? "—"}</Metric>
+          <Metric label="Total">{r.total ?? "—"}</Metric>
+          <Metric label="Downside loss">{r.loss === null ? "—" : `${r.loss} (${r.loss_pct}%)`}</Metric>
         </tr>)}</tbody>
       </table>
     </div>
@@ -380,7 +414,10 @@ function Statement({ study }: { study: Study }) {
           <thead><tr><th scope="col">Issuer</th><th scope="col">Direct</th><th scope="col">Via funds</th>
             <th scope="col">Weight</th></tr></thead>
           <tbody>{Object.entries(r.exposures).map(([issuer, e]) => <tr key={issuer}>
-            <th scope="row">{issuer}</th><td>{e.direct}</td><td>{e.indirect}</td><td>{e.pct}%</td>
+            <th scope="row">{issuer}</th>
+            <Metric label="Direct">{e.direct}</Metric>
+            <Metric label="Via funds">{e.indirect}</Metric>
+            <Metric label="Weight">{e.pct}%</Metric>
           </tr>)}</tbody>
         </table>
       </div>}
@@ -472,7 +509,10 @@ export function Portfolio() {
     setRetry(false);
     setMatched(false);
     setError("");
-    setInput(next);
+    // A holding edit or local import can make a previously new symbol held.
+    const alternatives = next.alternatives.map(a =>
+      a.kind && next.holdings.some(h => h.symbol === a.symbol) ? purchaseOnly(a) : a);
+    setInput({ ...next, alternatives });
   }
 
   function swap() {
@@ -541,7 +581,7 @@ export function Portfolio() {
         if (action === "replay") {
           setError("Portfolio replay could not be verified. Check the archive and reload the saved link.");
         } else if (failure instanceof Response && failure.status === 422) {
-          setError("Check policy confirmation, positive amounts, unique names and symbols, and fund weights totaling 100%.");
+          setError("Check policy confirmation, positive amounts, unique names and holdings. Use one type per symbol and the same dated weights totaling 100% for each fund.");
         } else {
           setError("Check the latest price session, holdings session, UTC availability, fund dates and parent. Review again.");
         }

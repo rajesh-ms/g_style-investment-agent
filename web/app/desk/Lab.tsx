@@ -7,7 +7,7 @@ const root = "/api/desk/lab";
 type Claim = FollowUpStudy["result"]["claims"][number];
 type Receipt = {
   receipt_id: string; claim: Claim; category: string; note: string; received_at: string;
-  finding: string; review?: { ref: string; reason: string; at: string };
+  finding: string; review?: { ref: string; reason: string; at: string; digest: string };
 };
 type Output = {
   draft: { operation: string; evidence: string; proposal: string } | null;
@@ -19,7 +19,9 @@ type Totals = Record<string, string | number | null>;
 type Evaluation = {
   cases: (Pair<Output> & {
     id: string; split: string; regression: boolean; expected: string; statement: string | null;
-    decision_at: string; issuer: string; question: string; revenue: number[]; operating_income: number[];
+    decision_at: string; issuer: string; question: string; revenue: number[]; operating_income: number[]; unit: string;
+    source?: { receipt_id: string; adjudication_digest: string; ref: string; decision_at: string;
+      snapshot_digest: string; parent_digest: string };
   })[];
   summary: Record<string, Pair<Totals>>; mode: string; model: string | null; evaluation_digest: string;
   manifest_digest: string; candidate_id: string; at: string;
@@ -32,7 +34,7 @@ type Candidate = {
 };
 type History = {
   study_id: string; snapshot_digest: string; receipts: Receipt[]; candidates: Candidate[];
-  fictional_example: Output;
+  fictional_example: Output; pricing_draft: (Claim & { parent_digest: string }) | null;
 };
 type Preview = {
   mode: string; model: string | null; candidate_id: string; outbound: object[]; preview_digest: string;
@@ -81,6 +83,9 @@ function Review({ item, busy, run }: { item: Candidate; busy: boolean; run: (bod
     </div>
     <small>{item.created_at} · Scope: {item.scope} · <a className="link"
       href={`#receipt-${item.receipt_id}`}>Linked receipt</a></small>
+    <p>{item.dataset === "reviewed-pricing/1" ?
+      "Locked with the owner-confirmed pricing draft and a supported control." :
+      "Locked with fictional controls only. The report is not graded."}</p>
     {item.revises && <a className="link" href={`#candidate-${item.revises}`}>
       Previous version {item.revises.slice(0, 8)}
     </a>}
@@ -159,10 +164,13 @@ function Results({ result }: { result: Evaluation }) {
         </table>
         {result.cases.filter(c => c.split === split).map(c => <div className={styles.case} key={c.id}>
           <h4>{c.id} · {c.regression ? "Regression detected" : "No new regression"}</h4>
-          <small>{c.issuer} · {c.decision_at} · Expected: {c.expected}</small>
+          <small>{c.issuer} · {c.source?.decision_at ?? c.decision_at} (UTC) · Expected: {c.expected}</small>
+          {c.source && <p><a className="link" href={`#receipt-${c.source.receipt_id}`}>Owner finding</a>
+            {" · "}{c.source.ref}</p>}
           <p>{c.question}</p>
           <p>{c.statement ?? "No management statement."}</p>
-          <small>FY1, FY2 · Income: {c.operating_income.join(", ")} USD · Revenue: {c.revenue.join(", ")} USD</small>
+          <small>FY1, FY2 · Income: {c.operating_income.join(", ")} · Revenue: {c.revenue.join(", ")}
+            {" "}({c.unit.replace("_", " ")})</small>
           <div className={styles.pair}>
             {(["baseline", "candidate"] as const).map(side => {
               const out = c[side];
@@ -185,13 +193,36 @@ function Results({ result }: { result: Evaluation }) {
   </>;
 }
 
+function reportable(study: FollowUpStudy, data?: History) {
+  return data?.pricing_draft ? [...study.result.claims, data.pricing_draft] : study.result.claims;
+}
+
+function confirmedDraft(receipt: Receipt) {
+  return receipt.claim.id === "pricing-draft" && receipt.category === "factual_error" &&
+    receipt.finding === "confirmed";
+}
+
 function verify(data: History, study: FollowUpStudy) {
   if (data.study_id !== study.study_id || data.snapshot_digest !== study.snapshot_digest ||
-    data.receipts.some(r => !study.result.claims.some(c => c.id === r.claim.id && c.text === r.claim.text &&
+    (data.pricing_draft && (data.pricing_draft.id !== "pricing-draft" ||
+      data.pricing_draft.parent_digest !== study.parent_digest)) ||
+    data.receipts.some(r => !reportable(study, data).some(c => c.id === r.claim.id && c.text === r.claim.text &&
       c.kind === r.claim.kind && JSON.stringify(c.refs) === JSON.stringify(r.claim.refs))) ||
     data.candidates.some(c => !data.receipts.some(r => r.receipt_id === c.receipt_id) ||
       (c.evaluation && (c.evaluation.candidate_id !== c.candidate_id ||
         c.evaluation.manifest_digest !== c.manifest_digest)))) throw new Error("Wrong history");
+  for (const item of data.candidates) {
+    if (!item.evaluation) continue;
+    const linked = item.evaluation.cases.filter(c => c.source);
+    if (linked.length !== (item.dataset === "reviewed-pricing/1" ? 1 : 0)) throw new Error("Wrong case");
+    const source = linked[0]?.source;
+    if (source && (source.receipt_id !== item.receipt_id || source.snapshot_digest !== study.snapshot_digest ||
+      source.parent_digest !== study.parent_digest || source.decision_at !== study.decision_at ||
+      !data.receipts.some(r => r.receipt_id === item.receipt_id && confirmedDraft(r) &&
+        r.review?.digest === source.adjudication_digest && r.review?.ref === source.ref))) {
+      throw new Error("Wrong finding");
+    }
+  }
   return data;
 }
 
@@ -201,11 +232,11 @@ export function Lab({ study }: { study: FollowUpStudy }) {
 
 function Notebook({ study }: { study: FollowUpStudy }) {
   const key = study.snapshot_digest;
-  const claims = study.result.claims;
+  const [history, setHistory] = useState<History>();
+  const claims = reportable(study, history);
   const [draft, setDraft] = useState<Draft>(() => drafts.get(key) ??
     { claim: claims[0].id, category: "omission", note: "" });
   const [editing, setEditing] = useState(() => drafts.has(key));
-  const [history, setHistory] = useState<History>();
   const [busy, setBusy] = useState("Checking history…");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -273,7 +304,7 @@ function Notebook({ study }: { study: FollowUpStudy }) {
     } finally { setBusy(""); }
   }
 
-  const selected = claims.find(c => c.id === draft.claim)!;
+  const selected = claims.find(c => c.id === draft.claim);
   const receipts = history?.receipts ?? [];
   const source = receipts.find(r => r.receipt_id === receiptId) ?? receipts.at(-1);
   return <section aria-label="Correction lab" className={styles.lab} aria-busy={!!busy}>
@@ -292,10 +323,14 @@ function Notebook({ study }: { study: FollowUpStudy }) {
     }}>
       <label>Reported claim
         <select disabled={!!busy} value={draft.claim} onChange={e => edit({ claim: e.target.value })}>
-          {claims.map(c => <option key={c.id} value={c.id}>{c.kind} · {c.id}</option>)}
+          {claims.map(c => <option key={c.id} value={c.id}>
+            {c.id === "pricing-draft" ? "Isolated pricing draft" : `${c.kind} · ${c.id}`}
+          </option>)}
         </select>
       </label>
-      <strong>{selected.text}</strong>
+      <strong>{selected?.text}</strong>
+      {selected?.id === "pricing-draft" && <small>This draft used the sample figures alone. It was never
+        published. Select Factual error to request a review for a regression case.</small>}
       <label>Report category
         <select disabled={!!busy} value={draft.category} onChange={e => edit({ category: e.target.value })}>
           <option value="omission">Omission</option><option value="factual_error">Factual error</option>
@@ -308,7 +343,7 @@ function Notebook({ study }: { study: FollowUpStudy }) {
       </label>
       <small>Stored in the local journal. Reports do not change saved answers or authorize releases.</small>
       <div className="row">
-        <button className="primary" disabled={!history || !!busy || !draft.note.trim()}>Save report</button>
+        <button className="primary" disabled={!history || !!busy || !selected || !draft.note.trim()}>Save report</button>
         <button type="button" className="link" disabled={!!busy}
           onClick={() => { edit({ note: "" }); setEditing(false); }}>Discard draft</button>
       </div>
@@ -322,13 +357,11 @@ function Notebook({ study }: { study: FollowUpStudy }) {
       {r.review && <p>{r.review.reason} <code>{r.review.ref}</code> · {r.review.at}</p>}
       <details><summary>Receipt ID and references</summary>
         <code>{r.receipt_id}</code>{r.claim.refs.map(ref => <code key={ref}>{ref}</code>)}
+        {r.review && <code>Owner finding: {r.review.digest}</code>}
       </details>
     </article>)}
     {history && source && <section className={styles.experiment} aria-label="Fictional experiment">
       <h3>Fictional pricing experiment</h3>
-      <p>This separate example does not judge your report. A recorded draft attributed margin growth to
-        pricing using figures alone. The verifier withheld that explanation.</p>
-      <p><strong>Published in the example:</strong> {history.fictional_example.published}</p>
       {receipts.length > 1 && <label>Link experiment to receipt
         <select value={source.receipt_id} onChange={e => setReceiptId(e.target.value)}>
           {receipts.map(r => <option key={r.receipt_id} value={r.receipt_id}>
@@ -336,6 +369,12 @@ function Notebook({ study }: { study: FollowUpStudy }) {
           </option>)}
         </select>
       </label>}
+      {confirmedDraft(source) ? <p>The next candidate will test the blocked pricing draft against
+        the saved sample figures. A separate case tests a supported explanation.</p> : <>
+        <p>This separate example does not judge your report. A recorded draft attributed margin growth to
+          pricing using figures alone. The verifier withheld that explanation.</p>
+        <p><strong>Published in the example:</strong> {history.fictional_example.published}</p>
+      </>}
       <label>Candidate instruction
         <select value={strategy} disabled={!!busy} onChange={e => setStrategy(e.target.value)}>
           <option value="attribution">Require direct attribution</option>

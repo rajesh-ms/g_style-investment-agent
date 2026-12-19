@@ -4,12 +4,14 @@ At call time use RESEARCH_COPILOT_KEY_FILE if configured, otherwise
 %LOCALAPPDATA%/copilot-codex-bridge/local-key. No account credentials.
 """
 
-from contextlib import closing
+from contextlib import closing, suppress
 from http.client import HTTPConnection, HTTPException
 import json
 from math import isfinite
 import os
 from pathlib import Path
+from socket import SHUT_RDWR
+from threading import Timer
 from time import monotonic
 
 _READ = "read_saved_evidence"
@@ -122,18 +124,41 @@ def _local_key() -> str:
 
 
 def _post(payload: dict, timeout: float) -> dict:
+    deadline = monotonic() + timeout
     headers = {"Authorization": f"Bearer {_local_key()}", "Content-Type": "application/json"}
     # A direct connection never consults proxy settings or follows a Location.
     try:
         with closing(HTTPConnection("127.0.0.1", 4142, timeout=timeout)) as connection:
-            connection.request("POST", "/v1/responses", json.dumps(payload), headers)
-            with connection.getresponse() as response:
-                if response.status != 200:
-                    raise ProviderError("Provider rejected the request.")
-                return _decode(response.read())
+            connection.connect()
+            # A socket timeout limits idle time, not the length of a stream.
+            # Retain the socket even if getresponse detaches it on Connection: close.
+            sock = connection.sock
+            def cancel():
+                with suppress(OSError):
+                    sock.shutdown(SHUT_RDWR)
+
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            timer = Timer(remaining, cancel)
+            timer.daemon = True
+            timer.start()
+            try:
+                connection.request("POST", "/v1/responses", json.dumps(payload), headers)
+                with connection.getresponse() as response:
+                    if response.status != 200:
+                        raise ProviderError("Provider rejected the request.")
+                    data = response.read()
+                    if monotonic() >= deadline:
+                        raise TimeoutError
+                    return _decode(data)
+            finally:
+                timer.cancel()
     except TimeoutError:
         raise ProviderError("Provider timed out.") from None
     except (OSError, HTTPException):
+        if monotonic() >= deadline:
+            raise ProviderError("Provider timed out.") from None
         raise ProviderError("Provider unavailable.") from None
 
 

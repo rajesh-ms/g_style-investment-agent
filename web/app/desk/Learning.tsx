@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { request } from "../research";
+import { Metric } from "./Metric";
 import styles from "./learning.module.css";
 
 const endpoint = "/api/desk/learning";
@@ -25,7 +26,7 @@ type Plan = {
   order: Slot[]; budget: { calls: number; seconds: number; repairs: number };
   outbound: (Record<Protocol, object[]> | null)[] | null;
 };
-type Usage = { calls: number; tokens: number | null; repairs: number; cost: "0" | null; latency_ms: number };
+type Usage = { calls: number | null; tokens: number | null; repairs: number | null; cost: "0" | null; latency_ms: number | null };
 type Totals = Usage & {
   attempts: number; covered: number; blocked: number; failures: number; abstentions: number;
   unsupported: number; disputes: number; resolved_disputes: number; regressions: number; introduced_errors: number;
@@ -33,9 +34,9 @@ type Totals = Usage & {
 };
 type Trial = Slot & {
   run_id: string; snapshot_digest: string; baseline_id: string; model: string | null;
-  status: "failed" | "blocked" | "completed"; usage: Usage; prompt_digest: string | null;
+  status: "failed" | "blocked" | "completed"; reason: string | null; usage: Usage; prompt_digest: string | null;
   grade: { cause: string | null; finding: string; selected: string[]; missing: string[]; unsupported: boolean };
-  regression: boolean; difference: { covered: number; calls: number; tokens: number | null; latency_ms: number };
+  regression: boolean; difference: { covered: number; calls: number | null; tokens: number | null; latency_ms: number | null };
   attempts: { actor: string; kind: string; outcome: string; repair: boolean; tokens: number | null }[];
   exchange: { actor: string; kind: string; text: string; run_id: string; snapshot_digest: string }[];
 };
@@ -51,7 +52,12 @@ type Cohort = {
   first_session: string | null; last_session: string | null; setup_count: number; expectancy: string | null;
 };
 type Score = { n: number; draft_correct: number; failures: number; coverage: string; published_errors: number };
+type Unfinished = {
+  submission_id: string; preview_digest: string; inputs: Inputs; model: string | null;
+  scheduled: number; recorded: number; failures: number; unconfirmed: Slot | null;
+};
 type Context = {
+  unfinished: Unfinished[];
   comparisons: Comparison[];
   followups: { study_id: string; parent_id: string; decision_at: string }[];
   holdouts: { candidate_id: string; study_id: string; mode: string | null; model: string | null;
@@ -120,16 +126,19 @@ function Cases({ plan }: { plan: Plan }) {
 }
 
 function UsageLine({ usage: u }: { usage: Usage }) {
-  return <small>{u.calls} model calls · {u.repairs} repairs · Tokens: {u.tokens ?? "unknown"} · {u.latency_ms} ms
+  return <small>{u.calls ?? "unknown"} model calls · {u.repairs ?? "unknown"} repairs · Tokens: {u.tokens ?? "unknown"}
+    {" · "}{u.latency_ms === null ? "Latency unknown" : `${u.latency_ms} ms`}
     {" · "}Cost: {u.cost ?? "unknown"}</small>;
 }
 
 function Findings({ study }: { study: Study }) {
   const r = study.result;
+  const interrupted = r.trials.filter(t => t.reason === "interrupted").length;
   return <>
     <h2>{r.covered} of {r.attempts} trials checked both scenarios</h2>
     <p>{r.model ? `Copilot · ${r.model}` : "Local rehearsal · fixed rules, no model"} · Saved {utc(study.created_at)}</p>
     <p>{r.failures} failed · {r.blocked} blocked · {r.abstentions} abstained · {r.regressions} regressions</p>
+    {interrupted > 0 && <p>Interrupted trials: {interrupted}. These count as failures and were not sent again.</p>}
     <UsageLine usage={r} />
     <p>Coverage counts all scheduled trials. A resolved dispute means the checks exposed a tie or reversal.
       Neither projection is verified.</p>
@@ -139,9 +148,10 @@ function Findings({ study }: { study: Study }) {
         const arm = r.protocols[p];
         return <tr key={p}>
           <th scope="row">{protocols[p]}</th>
-          <td>{arm.covered}/{arm.attempts}</td>
-          <td>{arm.disputes ? `${arm.resolved_disputes}/${arm.disputes}` : "None"}</td>
-          <td>{arm.failures}</td><td>{arm.regressions}</td>
+          <Metric label="Covered">{arm.covered}/{arm.attempts}</Metric>
+          <Metric label="Resolved">{arm.disputes ? `${arm.resolved_disputes}/${arm.disputes}` : "None"}</Metric>
+          <Metric label="Failed">{arm.failures}</Metric>
+          <Metric label="Regressions">{arm.regressions}</Metric>
         </tr>;
       })}</tbody>
     </table>
@@ -169,7 +179,8 @@ function Findings({ study }: { study: Study }) {
             <summary>
               Case {t.case} · Repeat {t.repetition} · {protocols[t.protocol]}
               <span>{t.regression && "Regression · "}{t.status === "completed" ?
-                t.grade.selected.join(" + ") || "Abstained" : t.status}{t.grade.cause && ` · ${t.grade.cause}`}</span>
+                t.grade.selected.join(" + ") || "Abstained" : t.reason === "interrupted" ?
+                  "failed · interrupted" : t.status}{t.grade.cause && ` · ${t.grade.cause}`}</span>
             </summary>
             <p>{t.grade.finding} {t.grade.unsupported && "A unique lead would be unsupported."}</p>
             {t.protocol !== "single" && <p>Compared with trial {1 + r.trials.findIndex(b => b.run_id === t.baseline_id)}:
@@ -303,17 +314,22 @@ export function Learning() {
     setMatched(false);
   }
 
-  async function perform(action: "preview" | "submit" | "replay") {
+  async function perform(action: "preview" | "submit" | "replay", retry?: Unfinished) {
     if (busy) return;
     setBusy(true);
     setMatched(false);
     setError("");
     try {
       if (action === "preview") {
-        edit({});
-        const preview = await request<Plan>(`${endpoint}/preview`, input);
+        const draft = retry?.inputs ?? input;
+        edit(draft);
+        const preview = await request<Plan>(`${endpoint}/preview`, draft);
         if (!active.current) return;
-        checkPlan(preview, input);
+        checkPlan(preview, draft);
+        if (retry) {
+          if (!retry.submission_id || preview.preview_digest !== retry.preview_digest) throw new Error();
+          setSubmission(retry.submission_id);
+        }
         setPlan(preview);
       } else if (action === "submit" && plan) {
         const id = submission || crypto.randomUUID();
@@ -326,6 +342,7 @@ export function Learning() {
         if (saved.result.run_id !== id || saved.result.preview_digest !== plan.preview_digest ||
             saved.result.model !== plan.model) throw new Error();
         history.replaceState(null, "", `${route}&record=${saved.study_id}`);
+        setContext(c => c && { ...c, unfinished: c.unfinished.filter(u => u.submission_id !== id) });
         setStudy(saved);
         setPlan(undefined);
         setSubmission("");
@@ -340,7 +357,7 @@ export function Learning() {
       if (!active.current) return;
       setStudy(undefined);
       if (action === "submit" && (failure instanceof TypeError || failure instanceof Response && failure.status >= 500)) {
-        setError("Save not confirmed. Retry the same submission to check its receipt.");
+        setError("Save not confirmed. Retry the same submission to finish any trials that have not started.");
       } else {
         setPlan(undefined);
         setSubmission("");
@@ -354,6 +371,17 @@ export function Learning() {
 
   if (busy && !context && !study && !input.comparison_id) return <p role="status">Opening learning review…</p>;
   return <div className={styles.desk} aria-busy={busy}>
+    {!!context?.unfinished.length && !plan && !study && <section className="answer" aria-label="Unfinished reviews">
+      <h2>Unfinished reviews</h2>
+      {context.unfinished.map(u => <div className={styles.section} key={u.submission_id}>
+        <p>{u.model ?? "Local rehearsal"} · {u.recorded} of {u.scheduled} trials recorded · {u.failures} failed</p>
+        {u.unconfirmed && <p>Case {u.unconfirmed.case} · Repeat {u.unconfirmed.repetition} · {protocols[u.unconfirmed.protocol]}:
+          no outcome yet. If interrupted, this trial will count as failed and won’t run again.</p>}
+        <button className="link" disabled={busy} onClick={() => perform("preview", u)}>
+          Preview retry · {u.submission_id.slice(0, 8)}
+        </button>
+      </div>)}
+    </section>}
     <form className="composer" aria-label="Learning review" onSubmit={e => {
       e.preventDefault();
       if (ready && !plan) void perform("preview");
@@ -409,6 +437,7 @@ export function Learning() {
     {error && <p role="alert" tabIndex={-1} ref={focus}>{error}</p>}
     {plan && <section className="answer" aria-label="Trial preview">
       <h2 tabIndex={-1} ref={focus}>{plan.order.length} trials · {plan.model ?? "Local rehearsal"}</h2>
+      {submission && <p>Retrying keeps recorded outcomes. Only trials that have not started can run.</p>}
       <p>Single analyst, sealed parallel reviews, targeted questions and challenger. The starting protocol rotates.</p>
       <Cases plan={plan} />
       {plan.outbound ? <>

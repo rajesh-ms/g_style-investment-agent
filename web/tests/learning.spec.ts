@@ -1,5 +1,37 @@
 import { expect, test, type Page } from "./journal";
 
+test("unfinished review needs explicit confirmation and keeps its submission ID", async ({ page }) => {
+  const comparison_id = await saveCase(page, "-2");
+  const inputs = { comparison_id, additional_ids: [], repetitions: 1, calls: 8, mode: "local" };
+  const plan = await (await page.request.post("/api/desk/learning/preview", { data: inputs })).json();
+  const submission_id = "00000000-0000-4000-8000-000000000021";
+  await page.route("**/api/desk/learning/context", async route => {
+    const context = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...context, unfinished: [{
+      inputs, submission_id, model: null, preview_digest: plan.preview_digest,
+      scheduled: 4, recorded: 1, failures: 0, unconfirmed: plan.order[1],
+    }] } });
+  });
+  const submissions: string[] = [];
+  await page.route("**/api/desk/learning", async route => {
+    submissions.push(route.request().postDataJSON().submission_id);
+    await route.fulfill({ status: 503 });
+  });
+  await page.goto("/?tool=learning");
+  const journal = page.getByRole("region", { name: "Unfinished reviews" });
+  await expect(journal).toContainText("1 of 4");
+  await expect(journal).toContainText("Sealed parallel");
+  await journal.getByRole("button", { name: /preview retry/i }).press("Enter");
+  const retry = page.getByRole("button", { name: "Retry submission" });
+  await expect(retry).toBeVisible();
+  expect(submissions).toEqual([]);
+  await retry.click();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("Save not confirmed");
+  expect(submissions).toEqual([submission_id]);
+  await page.getByLabel("Repetitions").selectOption("2");
+  await expect(retry).toHaveCount(0);
+});
+
 async function saveCase(page: Page, shock: string) {
   await page.goto("/?tool=compare");
   await page.getByLabel("Ranking criterion").selectOption("projected_operating_margin");
@@ -36,6 +68,9 @@ test("two frozen comparisons, two repetitions and four protocols reopen in order
   await expect(result.getByRole("status")).toContainText("Replay matched");
   await expect(result.getByRole("link", { name: "Open comparison 1" })).toHaveAttribute("href", `/?tool=compare&record=${parent}`);
   await expect(page.getByRole("heading", { name: "Forward shadow" })).toBeVisible();
+  const stats = result.getByRole("table", { name: "Protocol comparison" });
+  await expect(stats.getByText("Regressions", { exact: true })).toHaveCount(5);
+  await expect(stats.getByText("Regressions", { exact: true }).last()).toBeVisible();
   await expect(page.getByRole("heading", { name: "Held-out cases" })).toBeVisible();
   await expect(page.getByRole("button", { name: /propose|activate|approve/i })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);

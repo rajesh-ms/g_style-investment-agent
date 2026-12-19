@@ -38,8 +38,8 @@ def test_stale_approval(tmp_path):
     assert client.post(LAB + "/approve", json={"owner": True}).status_code == 404
 
 
-def saved(client, book, *, mode="local", question="Show the calculation"):
-    parent = book.journal.create(FIXTURE, datetime(2026, 2, 2, tzinfo=UTC))
+def saved(client, book, *, mode="local", question="Show the calculation", decision_at=None):
+    parent = book.journal.create(FIXTURE, decision_at or datetime(2026, 2, 2, tzinfo=UTC))
     body = {"run_id": parent["run_id"], "question": question, "mode": mode}
     preview = client.post("/desk/followups/preview", json=body).json()
     return client.post("/desk/followups", json=dict(
@@ -210,6 +210,160 @@ def test_only_owner_can_adjudicate_with_replayed_claim_evidence(tmp_path):
     assert reviewed["finding"] == "not_supported"
     assert reviewed["review"]["ref"] == ref and reviewed["review"]["reason"] == reason
     assert not history(reopened, study)["candidates"]
+
+
+def test_owner_reviewed_unsupported_pricing_draft_becomes_an_evaluated_case(tmp_path):
+    from research import owner
+
+    path = tmp_path / "test.db"
+    client, book = desk(path)
+    study = saved(client, book)
+    body = report(study) | {"claim_id": "pricing-draft", "note": "Please check this explanation."}
+    response = client.post(LAB + "/feedback", json=body)
+    assert response.status_code == 201
+    receipt = response.json()
+    assert receipt["claim"]["kind"] == "isolated_draft"
+    assert receipt["claim"]["verification"]["intervention"]
+    assert receipt["claim"]["verification"]["published"] == "Operating margin: 18% → 20%. Explanation withheld."
+    ref = "sample:FY2#/operating_income"
+    assert ref in receipt["claim"]["refs"]
+    identity = receipt["receipt_id"]
+    reason = "Income and revenue support the change, not the proposed pricing driver."
+    assert owner.adjudicate(book, identity, "confirmed", ref, reason).status_code == 200
+    request = {"receipt_id": identity, "strategy": "attribution", "submission_id": str(uuid4())}
+    lock = client.post(LAB + "/candidates", json=request).json()
+    evaluation = run(client, lock)
+    error, control, first, second = evaluation["cases"]
+    assert error["id"] != "R1" and error["split"] == "regression"
+    assert error["operating_income"] == [18, 25] and error["revenue"] == [100, 125]
+    assert error["expected"] == "withhold" and error["statement"] is None
+    assert error["baseline"]["draft"]["proposal"] == "pricing"
+    assert error["baseline"]["material_error"] and error["baseline"]["intervention"]
+    assert error["candidate"]["draft_correct"]
+    assert error["candidate"]["published"] == "Operating margin: 18% → 20%. Explanation withheld."
+    assert control["candidate"]["published_claim"] == "pricing"
+    assert first["split"] == second["split"] == "holdout"
+    reopened, book = desk(path)
+    view = history(reopened, study)
+    source = error["source"]
+    assert source["receipt_id"] == identity and source["ref"] == ref
+    assert source["snapshot_digest"] == study["snapshot_digest"]
+    assert source["parent_digest"] == study["parent_digest"]
+    assert source["adjudication_digest"] == view["receipts"][0]["review"]["digest"]
+    assert source["draft_digest"] == view["receipts"][0]["review"]["draft_digest"] == fingerprint(receipt["claim"])
+    assert view["candidates"][0]["evaluation"] == evaluation
+    digest = view["candidates"][0]["review_digest"]
+    assert owner.command(book, "approve", digest).status_code == 200
+    assert owner.command(book, "activate", digest).status_code == 200
+    assert history(reopened, study)["candidates"][0]["status"] == "active"
+    assert book.read(study["study_id"]) == study
+
+
+def test_confirmation_of_a_calculation_or_preference_never_labels_pricing(tmp_path):
+    from research import owner
+
+    client, book = desk(tmp_path / "test.db")
+    study = saved(client, book)
+    for change in ({}, {"claim_id": "pricing-draft", "category": "preference"}):
+        receipt = client.post(LAB + "/feedback", json=report(study) | change).json()
+        identity = receipt["receipt_id"]
+        ref = receipt["claim"]["refs"][0]
+        assert owner.adjudicate(book, identity, "confirmed", ref, "Pricing is unsupported.").status_code == 200
+        body = {"receipt_id": identity, "strategy": "attribution", "submission_id": str(uuid4())}
+        result = run(client, client.post(LAB + "/candidates", json=body).json())
+        assert [c["id"] for c in result["cases"][:2]] == ["R1", "R2"]
+        assert all("source" not in c for c in result["cases"])
+
+
+def test_replay_and_activation_reject_conflicting_adjudication_after_approval(tmp_path):
+    from research import owner, lab
+
+    client, book = desk(tmp_path / "test.db")
+    study = saved(client, book)
+    receipt = client.post(LAB + "/feedback", json=report(study) | {"claim_id": "pricing-draft"}).json()
+    identity = receipt["receipt_id"]
+    ref = receipt["claim"]["refs"][0]
+    assert owner.adjudicate(book, identity, "confirmed", ref, "No statement in the figures.").status_code == 200
+    request = {"receipt_id": identity, "strategy": "attribution", "submission_id": str(uuid4())}
+    run(client, client.post(LAB + "/candidates", json=request).json())
+    digest = history(client, study)["candidates"][0]["review_digest"]
+    assert owner.command(book, "approve", digest).status_code == 200
+    # Fault injection: a second decision with a valid checksum and the same cited ref.
+    with lab.transaction(book.journal, write=True) as log:
+        log.append("adjudicated", {"receipt_id": identity, "ref": ref,
+                                    "draft_digest": fingerprint(receipt["claim"]),
+                                    "reason": "Conflicting review.", "finding": "unresolved"})
+    assert client.get(LAB + "/history/" + study["study_id"]).status_code == 409
+    assert owner.command(book, "activate", digest).status_code == 409
+    assert lab.active_prompt(book.journal) == followup.BASE_PROMPT
+
+
+def test_changed_regression_cannot_pass_as_the_reviewed_draft(tmp_path):
+    from research import owner
+
+    client, book = desk(tmp_path / "test.db")
+    study = saved(client, book)
+    receipt = client.post(LAB + "/feedback", json=report(study) | {"claim_id": "pricing-draft"}).json()
+    identity = receipt["receipt_id"]
+    ref = receipt["claim"]["refs"][0]
+    assert owner.adjudicate(book, identity, "confirmed", ref, "Figures alone.").status_code == 200
+    body = {"receipt_id": identity, "strategy": "attribution", "submission_id": str(uuid4())}
+    assert client.post(LAB + "/candidates", json=body).status_code == 201
+    with book.journal.connect() as db:
+        row = db.execute("SELECT * FROM lab_events ORDER BY seq DESC LIMIT 1").fetchone()
+        event = json.loads(row["payload"])
+        event["data"]["manifest"]["cases"][0]["source"]["adjudication_digest"] = "0" * 64
+        db.execute("UPDATE lab_events SET payload=?,digest=? WHERE seq=?",
+                   (canonical(event), fingerprint(event), row["seq"]))
+    request = {"candidate_id": fingerprint(event), "mode": "copilot"}
+    assert client.post(LAB + "/preview", json=request).status_code == 409
+    assert client.get(LAB + "/history/" + study["study_id"]).status_code == 409
+
+
+def test_confirmed_revision_sends_only_blinded_sample_evidence_and_reserves_fresh_holdout(tmp_path, monkeypatch):
+    from research import owner
+
+    client, book = desk(tmp_path / "test.db")
+    study = saved(client, book, question="Show the calculation for my fictional notebook.",
+                  decision_at=datetime(2026, 3, 5, 13, 42, tzinfo=UTC))
+    receipt = client.post(LAB + "/feedback", json=report(study) | {"claim_id": "pricing-draft"}).json()
+    identity = receipt["receipt_id"]
+    proposal = {"receipt_id": identity, "strategy": "attribution"}
+    first = client.post(LAB + "/candidates", json=proposal | {"submission_id": str(uuid4())}).json()
+    prior = run(client, first)
+    assert [c["id"] for c in prior["cases"]] == ["R1", "R2", "H0A", "H0B"]
+    reason = "The frozen sample contains only figures."
+    ref = receipt["claim"]["refs"][0]
+    assert owner.adjudicate(book, identity, "confirmed", ref, reason).status_code == 200
+    second = client.post(LAB + "/candidates", json=proposal | {"submission_id": str(uuid4())}).json()
+    outbound = preview(client, second, "copilot")["outbound"]
+    assert len(outbound) == 8
+    assert outbound[0]["input"] == outbound[1]["input"]
+    evidence = json.loads(outbound[0]["input"][0]["content"][0]["text"])
+    assert evidence["operating_income"] == [18, 25] and evidence["revenue"] == [100, 125]
+    assert evidence["available_at"] == "2026-02-01T15:00:00Z"
+    for secret in (identity, study["study_id"], study["snapshot_digest"], study["result"]["question"],
+                   "EXAMPLE-01", "FICTION-", "reviewed", "expected", "holdout", "adjudication",
+                   ref, receipt["note"], reason, "pricing-draft", study["decision_at"]):
+        assert secret not in json.dumps(outbound)
+
+    sent = []
+
+    def respond(payload, timeout):
+        sent.append(payload)
+        return {"status": "completed", "output": [
+            {"type": "function_call", "name": "propose_attribution",
+             "arguments": '{"operation":"figures","evidence":"figures","proposal":"withhold"}'}
+        ]}
+
+    monkeypatch.setattr(provider, "_post", respond)
+    result = run(client, second, "copilot")
+    assert result["cases"][0]["baseline"]["draft_correct"]
+    assert result["cases"][0]["source"]["receipt_id"] == identity
+    assert result["cases"][0]["decision_at"] == "2026-03-05T13:42:00Z"
+    assert [c["id"] for c in result["cases"][1:]] == ["R2", "H1A", "H1B"]
+    assert history(client, study)["candidates"][0]["evaluation"] == prior
+    assert sent == outbound
 
 
 def test_failed_model_attempt_is_retained_without_fallback_or_release(tmp_path, monkeypatch):

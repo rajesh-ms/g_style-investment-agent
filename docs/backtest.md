@@ -5,6 +5,9 @@ place orders, measure live performance, recommend a strategy or grant
 release authority. No model or provider is called. Use a separate test
 journal and the fictional `example-eod` import from [Market](market.md)
 for **Load fictional example**. There is no default investment rule.
+An empty catalog prompts you to import a reviewed feed. If the catalog
+cannot be verified, check the local archive and reload. You can still
+browse trial history while new experiments are disabled.
 
 ## From evidence to a locked result
 
@@ -28,8 +31,10 @@ for **Load fictional example**. There is no default investment rule.
 4. **Freeze intervals** records the dataset and source hashes before
    tuning. No experiment in this journal may overlap those dates, even
    under another name or feed. Reopen a frozen experiment from history to
-   try variants. Frozen receipts expose the training subset only. The
-   supplier may already know the data; this is a journal exposure guard,
+   try variants. Frozen receipts and history omit members first disclosed
+   or entering in the holdout, their observations, and exits first disclosed
+   or taking effect in the holdout. The supplier may already know the
+   data; this is a journal exposure guard,
    not a guarantee of blindness outside the workflow.
 5. Name and version the rule. Select comparisons, ranking, timing and
    cash terms. **Preview trial** logs the variant and shows funding,
@@ -47,9 +52,13 @@ for **Load fictional example**. There is no default investment rule.
 
 Use the last XNYS session of the week or month, at its actual close or
 22:00 UTC. A rebalance only occurs if the next session is inside the same
-partition. Require membership effective and known by the cutoff. Exclude
-known departures through the next open. Take the latest eligible period
-and then its latest revision available **at or before** the cutoff.
+partition. A decision omits undisclosed members entirely, even if an exit
+notice arrived first. Membership disclosed exactly at the cutoff counts.
+Show pending entries within the partition and known departures through
+the next open as exclusions. Members never disclosed to any decision in
+the interval do not contribute price checks or market pins. Take the
+latest eligible period and then its latest revision available **at or
+before** the cutoff.
 Missing signals are excluded. Apply the inclusive minimum or maximum
 before ranking highest or lowest, breaking ties by ascending symbol ID.
 If none qualify, rotate to cash. A late exit notice before the fill cancels

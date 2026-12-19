@@ -8,8 +8,8 @@ import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
-from research import market, setups
-from research.journal import Journal
+from research import market, outcomes, setups
+from research.journal import IntegrityError, Journal
 from research.studies import StudyBook
 
 URL = "/desk/outcomes"
@@ -35,8 +35,6 @@ def feed(root, name="initial", end="2025-05-06", *, actions=None, edit=None):
 
 
 def desk(root, clock):
-    from research import outcomes
-
     book = StudyBook(Journal(root / "test.sqlite3"))
     app = FastAPI()
     router = APIRouter(prefix="/desk")
@@ -90,6 +88,61 @@ def test_forecast_clock(tmp_path):
     assert result["score"]["brier"] == "0.04"
     assert result["score"]["hit"] is True
     assert result["registered_at"] == NOW
+
+
+def test_confirming_only_a_hit_cannot_exclude_an_eligible_miss(tmp_path):
+    now = [NOW]
+    feed(tmp_path)
+    client = desk(tmp_path, now)
+    hit = save(client, forecast())
+    miss = save(client, forecast(target_usd="116"))
+    market.import_feed(SOURCE / "manifest.json", tmp_path)
+    now[0] = DEADLINE
+    reviewed = confirmation(client, resolve(hit))
+    confirmation(client, resolve(miss))
+    saved = client.post(URL, json=reviewed)
+    assert saved.status_code == 201 and saved.json()["score"]["hit"]
+
+    now[0] = "2025-05-10T00:00:00Z"
+    restarted = desk(tmp_path, now)
+    missed = restarted.post(f"{URL}/{miss['outcome_id']}/replay").json()
+    assert missed["status"] == "resolved"
+    assert not missed["score"]["hit"] and missed["score"]["brier"] == "0.64"
+    group = restarted.get(URL).json()["summary"]["simulated"]
+    assert group["resolved"] == 2 and group["expired"] == 0
+    assert group["brier"] == "0.34" and group["coverage"] == "1"
+    assert outcomes.summary(StudyBook(Journal(tmp_path / "test.sqlite3")), tmp_path)["simulated"] == group
+
+
+def test_blind_intake_binds_peer_feeds_and_cutoffs_even_without_a_peer_preview(tmp_path):
+    now = [NOW]
+    feed(tmp_path)
+    client = desk(tmp_path, now)
+    early = save(client, forecast(horizon_session="2025-05-08"))
+    peer = save(client, forecast(target_usd="116"))
+    feed(tmp_path, "short", "2025-05-08")
+    feed(tmp_path, "window", "2025-05-09")
+    now[0] = "2025-05-09T21:59:59Z"
+    stale = confirmation(client, resolve(early, "short"))
+    now[0] = DEADLINE
+    assert client.post(URL, json=stale).status_code == 409
+    assert client.get(URL).json()["summary"]["simulated"]["pending"] == 2
+    assert client.post(URL + "/preview", json=resolve(peer, "short")).status_code == 409
+    preview = client.post(URL + "/preview", json=resolve(early, "short")).json()
+    assert "score" not in preview and "hit" not in json.dumps(preview)
+    assert [r["feed_id"] for r in preview["also_resolving"]] == ["window"]
+    submission = {**preview["inputs"], "preview_digest": preview["preview_digest"], "submission_id": str(uuid4())}
+    receipt = client.post(URL, json=submission)
+    assert receipt.status_code == 201
+    assert client.post(URL, json=submission).json() == receipt.json()
+    feed(tmp_path, "aaa-later", "2025-05-09")
+    restarted = desk(tmp_path, now)
+    url = f"{URL}/{peer['outcome_id']}"
+    result = restarted.get(url).json()
+    assert result["history"][-1]["feed_id"] == "window"
+    assert result["score"]["hit"] is False
+    (tmp_path / "market/window/source.bin").write_bytes(b"changed")
+    assert restarted.post(url + "/replay").status_code == 409
 
 
 def test_trusted_window_rechecked_on_confirmation(tmp_path):
@@ -295,6 +348,31 @@ def test_clock_rehearsal_cannot_mix_with_real_receipts(tmp_path):
     assert report["forward"]["total"] == 0 and report["simulated"]["resolved"] == 1
     actual = {"action": "observe", "outcome_id": record["outcome_id"], "actual_net_return": "0.1"}
     assert real.post(URL + "/preview", json=actual).status_code == 409
+
+
+def test_learning_and_desk_refuse_results_from_future_receipts(tmp_path):
+    market.import_feed(SOURCE / "manifest.json", tmp_path)
+    future = desk(tmp_path, ["2099-01-01T00:00:00Z"])
+    save(future, resolve(save(future, historical())))
+    assert desk(tmp_path, None).get(URL).status_code == 409
+    with pytest.raises(IntegrityError):
+        outcomes.summary(StudyBook(Journal(tmp_path / "test.sqlite3")), tmp_path)
+
+
+def test_truncated_last_resolution_cannot_restore_pending_forecast(history, tmp_path):
+    pending = save(history, historical())
+    save(history, resolve(pending))
+    book = StudyBook(Journal(tmp_path / "test.sqlite3"))
+    with book.journal.connect() as db:
+        db.execute("DELETE FROM outcome_events WHERE sequence = (SELECT MAX(sequence) FROM outcome_events)")
+
+    client = desk(tmp_path, None)
+    url = f"{URL}/{pending['outcome_id']}"
+    assert client.get(url).status_code == 409
+    assert client.post(url + "/replay").status_code == 409
+    assert client.post(URL + "/preview", json=resolve(pending)).status_code == 409
+    with pytest.raises(IntegrityError):
+        outcomes.summary(book, tmp_path)
 
 
 def test_return_tie_and_calibration_use_exact_inputs_before_rounding(tmp_path):

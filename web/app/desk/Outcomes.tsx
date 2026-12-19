@@ -6,6 +6,7 @@ import styles from "./outcomes.module.css";
 
 const endpoint = "/api/desk/outcomes";
 const route = "/?tool=outcomes";
+const verifying = "Verifying outcome…";
 const focus = (node: HTMLElement | null) => node?.focus();
 const utc = (value: string) => value.replace("T", " ").replace(/Z$/, " UTC");
 const percent = (value: string | null) => value === null ? "Not available" :
@@ -34,7 +35,8 @@ type Score = {
 };
 type Result = { score?: Score; reason?: string; actual_net_return?: string; status?: string };
 type Review = Result & { inputs: Change; preview_digest: string; parent: string | null;
-  cohort?: Cohort; provider?: string; setup_digest?: string; submission_id?: string };
+  cohort?: Cohort; provider?: string; setup_digest?: string; submission_id?: string;
+  also_resolving?: { outcome_id: string; feed_id: string }[] };
 type Event = Result & { digest: string; parent: string | null; sequence: number; action: Action;
   at: string; feed_id: string | null; evidence_digest: string };
 type Receipt = Result & { outcome_id: string; inputs: Terms; cohort: Cohort; provider: string;
@@ -394,11 +396,19 @@ export function Outcomes() {
   async function replay() {
     if (!record || busy) return;
     reset();
-    setBusy("Verifying outcome…");
+    setIndex(undefined);
+    setBusy(verifying);
     try {
       const next = verified(await request<Receipt>(`${endpoint}/${record.outcome_id}/replay`, {}), record.outcome_id);
       if (next.digest !== record.digest) throw Error();
-      if (active.current) setMatched(true);
+      if (!active.current) return;
+      // A deadline can change the projection without appending a receipt.
+      setRecord(next);
+      const refreshed = await request<Index>(endpoint);
+      if (!active.current) return;
+      if (refreshed.records.find(r => r.outcome_id === next.outcome_id)?.status !== next.status) throw Error();
+      setIndex(refreshed);
+      setMatched(true);
     } catch {
       if (!active.current) return;
       setRecord(undefined);
@@ -414,14 +424,14 @@ export function Outcomes() {
   if (!index && !record) return <p role="status">{busy}</p>;
   return <div className={styles.desk} aria-busy={!!busy}>
     {record ? <section className="composer" aria-label="Outcome receipt">
-      <ReceiptView record={record} />
+      {busy !== verifying && <ReceiptView record={record} />}
       <div className="row">
         <a href={route}>New forecast</a>
         <button className="link" disabled={!!busy} onClick={replay}>Replay outcome</button>
       </div>
       {matched && <p role="status">Replay matched the saved receipt.</p>}
       <fieldset disabled={!!busy}>
-        <NextActions key={record.digest} feeds={feeds} record={record} reset={reset} review={review} />
+        <NextActions key={`${record.digest}:${record.status}`} feeds={feeds} record={record} reset={reset} review={review} />
       </fieldset>
     </section> : <form className="composer" aria-label="Register a forecast" onSubmit={e => {
       e.preventDefault(); if (!preview) void review(draft);
@@ -444,6 +454,13 @@ export function Outcomes() {
         {" · "}{record.inputs.start_session} to {record.inputs.horizon_session}
         {"feed_id" in preview.inputs && ` · ${preview.inputs.feed_id}`}</p>}
       {preview.status && <p>After confirmation: {preview.status}.</p>}
+      {preview.also_resolving && <>
+        <p>Confirm all {preview.also_resolving.length + 1} eligible forecasts in this group.
+          Scores appear only after confirmation.</p>
+        {preview.also_resolving.map(peer => <small key={peer.outcome_id}>
+          Also included: {peer.outcome_id.slice(0, 8)} · {peer.feed_id}
+        </small>)}
+      </>}
       {preview.reason && <p>{preview.reason}</p>}
       {preview.score && <Figures score={preview.score} />}
       {preview.actual_net_return && <p>Voluntary actual return (fraction): {preview.actual_net_return}</p>}

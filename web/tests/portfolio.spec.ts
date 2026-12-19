@@ -34,6 +34,13 @@ test("local import loads editable holdings and never carries policy approval", a
   await file.setInputFiles({ name: "bad.json", mimeType: "application/json", buffer: Buffer.from("{}") });
   await expect(page.getByRole("main").getByRole("alert")).toContainText(/JSON/);
   await expect(page.getByLabel("Cash (USD)", { exact: true })).toHaveValue("300.01");
+  await page.getByLabel("Portfolio name").fill("Keep this draft");
+  await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
+  const ambiguous = { ...local, cash: "0", holdings: [{ ...local.holdings[0], weights: [] }] };
+  await file.setInputFiles({ name: "ambiguous.json", mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(ambiguous)) });
+  await expect(page.getByRole("main").getByRole("alert")).toContainText(/JSON/);
+  await expect(page.getByLabel("Cash (USD)", { exact: true })).toHaveValue("300.01");
 });
 
 test("a cap veto survives reopen and a revised allocation keeps the original", async ({ page }) => {
@@ -65,6 +72,55 @@ test("a cap veto survives reopen and a revised allocation keeps the original", a
   await page.getByRole("link", { name: "Open parent portfolio" }).click();
   await expect(page).toHaveURL(original);
   await expect(results(page)).toContainText("EXAMPLE-02 exposure 17% exceeds 15%");
+});
+
+test("a first fund purchase needs dated weights and can breach the issuer cap", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto(route);
+  await button(page, "Load fictional example").click();
+  const type = page.getByLabel("Purchase 1 type");
+  await expect(type).toBeDisabled();
+  await expect(type).toHaveValue("direct");
+  await page.getByLabel("Purchase 1 symbol").selectOption("EXAMPLE-INDEX");
+  await expect(type).toBeDisabled();
+  await expect(type).toHaveValue("fund");
+  await button(page, "Remove holding 2").click();
+  await expect(type).toBeEnabled();
+  await expect(type).toHaveValue("");
+  await page.getByLabel("Holding 1 amount").fill("14");
+  await page.getByLabel("Cash (USD)", { exact: true }).fill("8600");
+  await page.getByLabel("Alternative 1 name").fill("Buy fund");
+  await page.getByLabel("Purchase 1 (USD)").fill("1000");
+  await button(page, "Review portfolio").click();
+  await expect(type).toBeFocused();
+  await type.selectOption("fund");
+  await page.getByLabel("Purchase 1 weights session").fill("2025-05-02");
+  await page.getByLabel("Purchase 1 available (UTC)").fill("2025-05-02T22:00");
+  await page.getByLabel("Purchase 1 issuer 1").fill("EXAMPLE-02");
+  await page.getByLabel("Purchase 1 weight 1 (%)").fill("40");
+  await button(page, "Review portfolio").click();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("100%");
+  await button(page, "Add issuer").click();
+  await page.getByLabel("Purchase 1 issuer 2").fill("EXAMPLE-03");
+  await page.getByLabel("Purchase 1 weight 2 (%)").fill("60");
+  await button(page, "Review portfolio").click();
+  const preview = page.getByRole("region", { name: "Portfolio preview" });
+  await expect(preview).toContainText(/Fund weights on 2025-05-02.*22:00:00 UTC.*EXAMPLE-02 40%.*EXAMPLE-03 60%/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  await button(page, "Save comparison").click();
+  await expect(results(page)).toContainText("EXAMPLE-02 exposure 18% exceeds 15%");
+  const summary = results(page).getByRole("region", { name: "Scrollable risk table" });
+  await expect(summary.getByText("Total", { exact: true }).last()).toBeVisible();
+  expect(await summary.evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+  await expect(results(page).getByRole("row", { name: /No change/ }).first()).toContainText("14%");
+  await button(page, "Revise portfolio").click();
+  await expect(page.getByLabel("Purchase 1 weight 1 (%)")).toHaveValue("40");
+  await page.getByLabel("Purchase 1 symbol").selectOption("EXAMPLE-03");
+  await expect(type).toHaveValue("");
+  await type.selectOption("direct");
+  await button(page, "Review portfolio").click();
+  await expect(preview).toContainText(/1000 USD of EXAMPLE-03[^.]*Direct issuer/);
+  await expect(preview).not.toContainText("Fund weights on");
 });
 
 test("a phone can correct stale holdings and compare an unfunded sale", async ({ page }) => {

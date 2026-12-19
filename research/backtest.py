@@ -182,7 +182,7 @@ def public(event):
             if m["known_at"][:10] >= boundary or m["entered"] >= boundary:
                 continue
             departure = m["exit"]
-            if departure and departure["known_at"][:10] >= boundary:
+            if departure and (departure["known_at"][:10] >= boundary or departure["session"] >= boundary):
                 departure = None
             members.append({**m, "exit": departure})
         symbols = {m["symbol"] for m in members}

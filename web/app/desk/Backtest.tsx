@@ -225,6 +225,7 @@ function Ledger({ title, account }: { title: string; account: Account }) {
     <h3>{title} · {account.value} USD</h3>
     <p>{account.cash} USD cash{account.symbol && <> plus {account.shares} {account.symbol} at {account.mark} USD
       on {account.final_bar?.session}</>}.</p>
+    <small className={styles.cue}>Scroll horizontally for fees, positions and cash. The session stays in view.</small>
     <div className={styles.scroll} tabIndex={0} role="region" aria-label={`${title} cash movements`}>
       <table aria-label={`${title} ledger`}>
         <thead><tr>{["Session", "Event", "Symbol", "Shares", "Open / rate", "Fee", "Slip", "Net USD", "Position", "Cash USD"]
@@ -266,6 +267,19 @@ function Reconciliation({ plan }: { plan: Receipt["result"] }) {
 }
 
 const journal = () => request<{ events: Receipt[] }>(endpoint).then(r => r.events);
+async function loadCatalog(): Promise<Feed[] | null> {
+  try {
+    const { feeds } = await request<{ feeds: Feed[] }>("/api/desk/market/catalog");
+    const text = (v: unknown) => typeof v === "string" && v.trim().length > 0;
+    if (!Array.isArray(feeds) || !feeds.every(f => f && text(f.feed_id) && text(f.label) &&
+      text(f.first_session) && text(f.last_session) && Array.isArray(f.symbols) &&
+      f.symbols.length > 0 && f.symbols.every(text))) return null;
+    return feeds;
+  } catch {
+    return null;
+  }
+}
+
 async function read(id: string, replay = false) {
   if (!/^[\da-f-]{36}$/.test(id)) throw Error();
   const saved = await request<Receipt>(`${endpoint}/${id}${replay ? "/replay" : ""}`, replay ? {} : undefined);
@@ -275,7 +289,7 @@ async function read(id: string, replay = false) {
 }
 
 export function Backtest() {
-  const [feeds, setFeeds] = useState<Feed[]>([]);
+  const [feeds, setFeeds] = useState<Feed[] | null>();
   const [events, setEvents] = useState<Receipt[]>([]);
   const [current, setCurrent] = useState<Receipt>();
   const [data, setData] = useState(blank);
@@ -302,11 +316,11 @@ export function Backtest() {
     active.current = true;
     let cancelled = false;
     const id = new URLSearchParams(location.search).get("record");
-    Promise.all([journal(), request<{ feeds: Feed[] }>("/api/desk/market/catalog").catch(() => ({ feeds: [] })),
+    Promise.all([journal(), loadCatalog(),
       id === null ? undefined : read(id)]).then(([history, catalog, saved]) => {
       if (cancelled) return;
       setEvents(history);
-      setFeeds(catalog.feeds);
+      setFeeds(catalog);
       if (saved) {
         if (saved.snapshot_digest !== history.find(e => e.study_id === id)?.snapshot_digest) throw Error();
         setCurrent(saved);
@@ -399,9 +413,10 @@ export function Backtest() {
       e.preventDefault();
       void submit("/freeze", { dataset: data });
     }}>
-      {!feeds.length && <p role="status">Import a reviewed price feed locally, then reload.</p>}
-      <fieldset disabled={!!busy || !feeds.length}>
-        <DatasetEditor feeds={feeds} data={data} edit={next => { setData(next); setDraft(emptyRule); setError(""); }}
+      {feeds === null && <p role="alert">Could not verify the market catalog. Check the local archive and reload.</p>}
+      {feeds?.length === 0 && <p role="status">Import a reviewed price feed locally, then reload.</p>}
+      <fieldset disabled={!!busy || !feeds?.length}>
+        <DatasetEditor feeds={feeds ?? []} data={data} edit={next => { setData(next); setDraft(emptyRule); setError(""); }}
           load={() => { setData(example); setDraft(sampleRule); setError(""); }} />
       </fieldset>
     </form>}

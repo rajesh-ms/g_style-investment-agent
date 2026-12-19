@@ -110,11 +110,17 @@ def transaction(journal, *, write=False):
 def checked_study(book, identity):
     study = book.read(str(identity))
     require(study["kind"] == "followup")
-    return study
+    parent = book.journal.read(study["parent_id"], replay=True)
+    require(parent["snapshot_digest"] == study["parent_digest"]
+            and parent["decision_at"] == study["decision_at"])
+    return {**study, "pricing_draft": cases.pricing_draft(parent) if study["result"]["claims"] else None}
 
 
 def check_claim(study, data):
     require(study["snapshot_digest"] == data["snapshot_digest"])
+    if data["claim_id"] == "pricing-draft":
+        require(study["pricing_draft"] and canonical(data["draft"]) == canonical(study["pricing_draft"]))
+        return data["draft"]
     claim = next((c for c in study["result"]["claims"] if c["id"] == data["claim_id"]), None)
     require(claim)
     return claim
@@ -130,11 +136,25 @@ def receipt(event, study):
 
 def reviewed_receipt(log, event, study):
     result = receipt(event, study)
+    partition = 0
     for record in log.events:
         data = record["data"]
+        if record["kind"] == "candidate":
+            # Rebuild at lock time: later adjudication must not relabel an older experiment.
+            if data["receipt_id"] == result["receipt_id"]:
+                require(record["seq"] > event["seq"])
+                expected = cases.freeze(partition, cases.correction(result))
+                require(canonical(data["manifest"]) == canonical(expected))
+            partition += 1
         if record["kind"] == "adjudicated" and data["receipt_id"] == result["receipt_id"]:
-            require(data["ref"] in result["claim"]["refs"])
-            result.update(finding=data["finding"], review={**data, "at": record["at"]})
+            if result["claim"]["kind"] == "isolated_draft":
+                require(data["draft_digest"] == fingerprint(result["claim"]))
+            require(record["seq"] > event["seq"] and "review" not in result
+                    and data["finding"] in {"confirmed", "not_supported", "unresolved"}
+                    and data["ref"] in result["claim"]["refs"] and isinstance(data["reason"], str)
+                    and 0 < len(data["reason"].strip()) <= 1000)
+            result.update(finding=data["finding"], review={**data, "at": record["at"],
+                                                            "digest": fingerprint(record)})
     return result
 
 
@@ -150,7 +170,7 @@ def candidate(event):
 def check_source(book, log, receipt_id):
     source = log.find("feedback", receipt_id)
     study = checked_study(book, source["data"]["study_id"])
-    return receipt(source, study)
+    return reviewed_receipt(log, source, study)
 
 
 def prepare(book, log, body):
@@ -246,16 +266,19 @@ def install(router: APIRouter, book: StudyBook) -> None:
     @router.post("/lab/feedback", status_code=201)
     def feedback(body: Feedback):
         study = checked_study(book, body.study_id)
+        data = body.model_dump(mode="json")
+        if body.claim_id == "pricing-draft":
+            data["draft"] = study["pricing_draft"]
         with transaction(book.journal, write=True) as log:
-            event = log.prior(body) or log.append("feedback", body.model_dump(mode="json"), body)
+            event = log.prior(body) or log.append("feedback", data, body)
             return receipt(event, study)
 
     @router.post("/lab/candidates", status_code=201)
     def propose(body: Proposal):
         with transaction(book.journal, write=True) as log:
+            source = check_source(book, log, body.receipt_id)
             if previous := log.prior(body):
                 return candidate(previous)
-            check_source(book, log, body.receipt_id)
             _, baseline, version = release(log)
             prompt = cases.suggest(baseline, body.strategy)
             require(prompt != baseline, "That prompt is already active.")
@@ -266,7 +289,8 @@ def install(router: APIRouter, book: StudyBook) -> None:
             require(index < len(cases.HOLDOUTS), "No unused fictional holdouts remain.")
             return candidate(log.append("candidate", {
                 "receipt_id": body.receipt_id, "revises": revises, "baseline": baseline, "prompt": prompt,
-                "scope": "followup.copilot", "baseline_version": version, "manifest": cases.freeze(index),
+                "scope": "followup.copilot", "baseline_version": version,
+                "manifest": cases.freeze(index, cases.correction(source)),
             }, body))
 
     @router.get("/lab/history/{study_id}")
@@ -279,6 +303,7 @@ def install(router: APIRouter, book: StudyBook) -> None:
             candidates = [review(log, e) for e in log.events
                           if e["kind"] == "candidate" and e["data"]["receipt_id"] in ids]
             return {"study_id": str(study_id), "snapshot_digest": study["snapshot_digest"],
+                    "pricing_draft": study["pricing_draft"],
                     "receipts": receipts, "candidates": candidates,
                     "fictional_example": cases.grade(cases.REGRESSION, cases.RECORDED)}
 
@@ -304,6 +329,7 @@ def install(router: APIRouter, book: StudyBook) -> None:
         scores = cases.score(lock["data"], outputs)
         with transaction(book.journal, write=True) as log:
             require(log.prior(body))
+            check_source(book, log, lock["data"]["receipt_id"])
             event = log.append("evaluated", {"candidate_id": body.candidate_id, "outputs": outputs,
                                             "mode": body.mode, "model": context["model"],
                                             "score_digest": fingerprint(scores)})

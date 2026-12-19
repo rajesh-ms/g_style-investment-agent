@@ -141,16 +141,22 @@ def schedule(dataset, rule, interval):
     return dates, orders
 
 
+def disclosed_members(dataset, cutoff):
+    training = cutoff.date().isoformat() < dataset.holdout
+    return [m for m in dataset.members if instant(m.known_at) <= cutoff
+            and (not training or m.entered < dataset.holdout)]
+
+
 def select(dataset, rule, order):
     cutoff = instant(order["cutoff"])
     eligible = []
     excluded = []
-    for member in dataset.members:
+    for member in disclosed_members(dataset, cutoff):
         symbol = member.symbol
         if member.exit and member.exit.session <= order["fill"] and instant(member.exit.known_at) <= cutoff:
             excluded.append(dict(symbol=symbol, reason="Known exit before fill"))
             continue
-        if member.entered > order["session"] or instant(member.known_at) > cutoff:
+        if member.entered > order["session"]:
             excluded.append(dict(symbol=symbol, reason="Not yet a known constituent"))
             continue
         signal = max((s for s in dataset.signals if s.symbol == symbol and instant(s.available_at) <= cutoff),
@@ -169,9 +175,9 @@ def select(dataset, rule, order):
             "winner": eligible[0]["symbol"] if eligible else None}
 
 
-def prices(root, dataset, dates, manifest):
+def prices(root, dataset, dates, manifest, members):
     snapshots = {}
-    for symbol in [dataset.benchmark, *(m.symbol for m in dataset.members)]:
+    for symbol in [dataset.benchmark, *(m.symbol for m in members)]:
         snap = market.pin(root, dataset.feed_id, symbol, dates[-1] + "T23:59:59.999999Z",
                           start=dates[0], end=dates[-1])
         if snap["manifest_sha256"] != manifest or snap["sessions"] != dates:
@@ -276,11 +282,13 @@ def account(rule, dates, targets, snapshots, exits):
 
 def simulate(root, dataset, rule, interval, manifest):
     dates, orders = schedule(dataset, rule, interval)
-    snapshots = prices(root, dataset, dates, manifest)
+    # A member never disclosed to a decision must not affect price checks or pins.
+    members = disclosed_members(dataset, instant(orders[-1]["cutoff"]))
+    snapshots = prices(root, dataset, dates, manifest, members)
     with localcontext() as ctx:
         ctx.prec = 64
         decisions = [select(dataset, rule, order) for order in orders]
-        exits = {m.symbol: m.exit for m in dataset.members if m.exit}
+        exits = {m.symbol: m.exit for m in members if m.exit}
         strategy = account(rule, dates, {d["fill"]: d["winner"] for d in decisions}, snapshots, exits)
         benchmark = account(rule, dates, {orders[0]["fill"]: dataset.benchmark}, snapshots, {})
     return dict(decisions=decisions, strategy=strategy, benchmark=benchmark,

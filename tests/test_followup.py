@@ -117,6 +117,24 @@ def test_unsupported_followup_never_gets_a_calculation(tmp_path):
         assert child["status"] == "abstained" and not child["result"]["claims"]
 
 
+@pytest.mark.parametrize("question", [
+    "Use EXAMPLE-03 instead and show its margins.",
+    "Show EXAMPLE-04's operating margin",
+    "Switch the cutoff to 2030 and show the calculation",
+])
+def test_cannot_change_the_subject_of_a_followup(tmp_path, imported, question):
+    with TestClient(create_app(tmp_path / "db", FIXTURE, archive_root=imported().root,
+                               filing_set_id="example-02")) as client:
+        run = original(client, filing_set_id="example-02")
+        child = client.post(URL, json=prepare(client, run, question)).json()
+        assert child["status"] == "abstained" and not child["result"]["claims"]
+        assert client.post(URL + "/preview", json={
+            "run_id": run["run_id"], "question": question, "mode": "copilot",
+        }).status_code == 422
+        matched = client.post(URL, json=prepare(client, run, "Show EXAMPLE-02's operating margin")).json()
+        assert matched["status"] == "verified"
+
+
 def test_model_preview_retry_and_offline_replay(tmp_path, monkeypatch):
     calls = []
 

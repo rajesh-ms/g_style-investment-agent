@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from . import followup, lab
 from .filings import FilingArchive
 from .journal import Journal
-from .studies import StudyBook
+from .studies import StudyBook, fingerprint
 
 
 @dataclass(frozen=True)
@@ -28,8 +28,10 @@ def adjudicate(book: StudyBook, identity: str, finding: str, ref: str, reason: s
             lab.require(finding in {"confirmed", "not_supported", "unresolved"}
                         and ref in receipt["claim"]["refs"] and 0 < len(reason.strip()) <= 1000,
                         "Use a cited reference, a finding and an evidence-based reason.")
-            log.append("adjudicated", {"receipt_id": identity, "ref": ref,
-                                        "reason": reason.strip(), "finding": finding})
+            decision = {"receipt_id": identity, "ref": ref, "reason": reason.strip(), "finding": finding}
+            if receipt["claim"]["kind"] == "isolated_draft":
+                decision["draft_digest"] = fingerprint(receipt["claim"])
+            log.append("adjudicated", decision)
         return Result(200, "Recorded owner finding. No release decision.")
     except (HTTPException, LookupError):
         return Result(409, "Check the receipt, evidence and prior owner finding.")

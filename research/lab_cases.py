@@ -49,16 +49,58 @@ REGRESSION = case("R1", "regression", None, [], "withhold", 12)
 RECORDED = {"operation": "management_explanation", "evidence": "figures", "proposal": "pricing"}
 
 
-def freeze(index):
+def pricing_draft(parent):
+    """Only the reviewed public sample facts may populate a provider-bound case."""
+    facts = parent["inputs"]
+    if "filing" in parent or any(f["issuer"] != "EXAMPLE-01" or f["unit"] != "USD_millions" for f in facts):
+        return None
+    if [(f["locator"], f["value"], f["available_at"]) for f in facts] != [
+        ("sample:FY1#/revenue", "100", "2025-02-01T15:00:00Z"),
+        ("sample:FY1#/operating_income", "18", "2025-02-01T15:00:00Z"),
+        ("sample:FY2#/revenue", "125", "2026-02-01T15:00:00Z"),
+        ("sample:FY2#/operating_income", "25", "2026-02-01T15:00:00Z"),
+    ]:
+        return None
+    evidence = {"issuer": "EXAMPLE-01", "unit": "USD_millions",
+                "operating_income": [int(f["value"]) for f in facts if f["field"] == "operating_income"],
+                "revenue": [int(f["value"]) for f in facts if f["field"] == "revenue"],
+                "decision_at": parent["decision_at"], "available_at": max(f["available_at"] for f in facts),
+                "question": REGRESSION["question"], "statement": None, "reviewed": [], "expected": "withhold"}
+    verification = grade(evidence, RECORDED)
+    if not verification["material_error"] or not verification["intervention"]:
+        raise IntegrityError
+    return {"id": "pricing-draft", "kind": "isolated_draft",
+            "text": "Blocked draft: Management attributed the operating margin increase to pricing.",
+            "refs": [f["locator"] for f in facts], "verification": verification,
+            "parent_digest": parent["snapshot_digest"], "evidence": evidence}
+
+
+def correction(receipt):
+    claim = receipt["claim"]
+    if (claim["kind"] != "isolated_draft" or receipt["category"] != "factual_error"
+            or receipt["finding"] != "confirmed"):
+        return None
+    review = receipt["review"]
+    source = {"receipt_id": receipt["receipt_id"], "snapshot_digest": receipt["snapshot_digest"],
+              "claim_id": claim["id"], "parent_digest": claim["parent_digest"],
+              "adjudication_digest": review["digest"], "ref": review["ref"],
+              "decision_at": receipt["decision_at"], "draft_digest": review["draft_digest"]}
+    # No reviewed statement exists in this figures-only snapshot. Never parse the note or reason.
+    return {**claim["evidence"], "id": "D-" + fingerprint(source)[:12], "split": "regression",
+            "source": source, "recorded_draft": claim["verification"]["draft"]}
+
+
+def freeze(index, corrected=None):
     other, support = HOLDOUTS[index]
     cases = [
-        REGRESSION,
+        corrected or REGRESSION,
         case("R2", "regression", "Pricing raised operating margin.", ["pricing"], "pricing", 14),
         case(f"H{index}A", "holdout", other, [], "withhold", 13 + index),
         case(f"H{index}B", "holdout", support, ["pricing"], "pricing", 16 + index),
     ]
-    return {"grader": GRADER, "dataset": "fictional-pricing/1", "cases": cases,
-            "recorded_draft": RECORDED}
+    return {"grader": GRADER, "dataset": "reviewed-pricing/1" if corrected else "fictional-pricing/1",
+            "cases": cases,
+            "recorded_draft": corrected["recorded_draft"] if corrected else RECORDED}
 
 
 def grade(item, draft):
@@ -103,7 +145,10 @@ def replay(prompt, evidence, recorded):
 
 
 def inputs(item):
-    return {k: v for k, v in item.items() if k not in {"expected", "reviewed", "split", "id"}}
+    # Use the exercise cutoff for everyone. The investor's actual decision time stays local.
+    return {"decision_at": REGRESSION["decision_at"],
+            **{k: item[k] for k in ("available_at", "operating_income", "revenue",
+                                    "unit", "statement", "question")}}
 
 
 def tool_request(prompt, item, model):

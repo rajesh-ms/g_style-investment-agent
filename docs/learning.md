@@ -10,7 +10,7 @@ the twelve most recent local comparisons or follow the link to save one. Saved r
 
 ## HTTP contract
 
-`GET /desk/learning/context` returns `comparisons` (recent first; study_id,
+`GET /desk/learning/context` returns `unfinished` (see below), `comparisons` (recent first; study_id,
 decision_at, issuers, shock_pp, status), `followups` (study_id, parent_id,
 decision_at), `holdouts` (M04 candidates and evaluation summaries), and `outcomes` (the three
 groups from [M09](outcomes.md)). This is current journal context, **not**
@@ -55,6 +55,39 @@ or changed evidence: 409. `result.attempts` counts trials, **not** calls.
 `result.trials` follows the displayed order. Each trial includes the peer
 ledger, grade and paired difference from `single`. `result.protocols`
 summarizes each arm. No failed trial leaves the denominator.
+
+## Interrupted reviews
+
+Before starting the first trial, the journal commits the full confirmed
+schedule, including the model, limits, order, cases, prompts and versions.
+It then appends a start marker before each protocol invocation and an
+outcome immediately after it, including failures. One invocation covers a
+whole protocol trial, including any parallel calls and repairs. The journal
+stores validated selections and usage, never raw model or exception text.
+
+After a restart, **Unfinished reviews** shows the submission and progress.
+`unfinished[]` contains `submission_id`, `inputs`, `model`, `preview_digest`,
+`scheduled`, `recorded`, `failures` (recorded only) and `unconfirmed` (the
+started slot without an outcome, or null). A trial may still be running.
+Opening the journal, inspecting a preview or replaying a study never starts
+work. Choose **Preview retry**, check the original inputs, then **Retry
+submission**. Keep the same UUID; a new UUID authorizes a separate review.
+
+An identical retry rechecks the schedule, evidence and recorded outcomes
+before continuing in order. A changed preview or damaged history returns
+409. Recorded trials are never repeated. A started eligible trial without
+an outcome counts as `failed` with reason `interrupted`, even if the crash
+occurred just before the first call. Only unstarted trials can run. Blocked
+cases still make no calls. A completed retry returns the original receipt.
+Learning writers share a SQLite reservation on an empty `.learning-lock`
+sidecar beside the journal. A busy writer can return 503; retry the same
+submission later. Process exit releases the reservation.
+
+New receipts verify their append-only events on read and replay. Older
+receipts still replay from their frozen trial records. An interrupted trial
+has no recovered exchange, attempts or prompt digest. Its elapsed time and
+any unmeasured model usage are null, as are the corresponding totals and
+paired differences. Other trials retain their individual measurements.
 
 ## Receipt and grading
 

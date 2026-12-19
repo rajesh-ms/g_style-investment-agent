@@ -1,7 +1,7 @@
 # Forecast Lab: next-quarter prices and evidence of improvement
 
-**Status:** Proposed for owner review, December 19, 2026. The choices below are
-design proposals. Approval covers local development and isolated tests only.
+**Status:** Owner approved M12–M17 for implementation, December 19, 2026.
+Approval covers local development and isolated tests only.
 
 Read the [architecture](2026-12-18-investment-research-design.md), [roadmap](../../roadmap.md),
 [outcome rules](../../outcomes.md), [market evidence contract](../../market.md)
@@ -11,8 +11,8 @@ and [owner decision](../../adr/0001-owner-approved-improvements.md).
 
 One investor wants to see a next-quarter estimate, how far it could miss,
 what supports or contradicts it and whether it improved on a simple baseline.
-The private pilot predicted rises far more often than they occurred. It missed
-most declines. The desk currently *records* forecasts; it does not implement
+Detect upward bias and missed declines explicitly. The desk currently
+*records* forecasts; it does not implement
 the model that generated those private estimates.
 
 Bring reproducible modeling and evaluation into the desk. Preserve the old
@@ -84,11 +84,11 @@ dependencies separately if necessary so existing local workflows still run.
   process. Compare every eligible symbol/date and exclusion, not just totals.
   Record differences to the cent. Explicitly separate any corrected selection
   rules from legacy parity. Frozen outputs are test oracles, never features.
-  The private acceptance manifest must name the sole abstention for the
-  March 2026 signal and its insufficient-ratios reason. Require 1,099 matched
-  rows across four target quarters and 275 pending estimates in the pilot
-  sample. Identify the excluded issuer from the frozen oracle, not a ticker
-  condition in production code.
+  The private acceptance manifest pins the exact original counts, exclusions
+  and reasons for the four target quarters and pending estimates. Identify
+  exclusions from the frozen oracle, not ticker conditions in production
+  code. Require matching eligibility and less than half a cent difference
+  on each control, starting and actual price. Block unexplained differences.
 
 ## M13 · Add signals with dated evidence
 
@@ -155,7 +155,8 @@ model and a conservative combination. Include a training-only correction
 for systematic directional bias and test it separately. A suggested first
 time-series model is a regularized autoregression of lagged returns; a
 constant or moving average alone does not count. Evaluate each added feature
-family alone and in combination on identical eligible cases. Record model
+family alone and in combination with an expanded-feature ridge on identical
+eligible cases. Record model
 identity, exact parameters, data and library versions, training interval,
 seed, runtime and failures. Use a local CPU by default.
 
@@ -174,7 +175,8 @@ Give two reviewers the same immutable, cutoff-filtered evidence and different
 questions. Seal their first assessments before a targeted challenge and
 reply. Show referenced factors, opposing evidence, missing observations,
 what would change each view and unresolved dissent. Keep an explicit
-no-review comparison. A local rules-based check works offline and is labeled
+no-review comparison and matched single, sealed and challenged assessments.
+A local rules-based check works offline and is labeled
 as such. Offer a real opt-in Copilot path using the existing fixed adapter,
 outbound preview, scoped evidence IDs and explicit confirmation. Enforce
 the existing ceiling of eight calls, two peer rounds, two repairs and
@@ -222,12 +224,14 @@ the common-case comparison must both be inspectable. Report:
 - Matched gains and losses versus unchanged and the previous combined model,
   by date and market condition. Report uncertainty by date blocks, or
   insufficient independent periods. Never count simultaneous names as
-  independent time trials. Keep the proposed targets (error below 15%,
+  independent time trials. Keep the proposed targets (mean absolute percentage
+  error relative to actual price below 15%,
   direction above 60%, within 10% above 55%) as visible hypotheses, not
   shipping requirements. Do not optimize against the already examined year.
 
 Use a predeclared, untouched chronological holdout separate from development,
-locked before first scoring and marked consumed atomically. Log failed,
+reserved before feature selection, tuning or calibration. Lock the candidate
+before access and consume the holdout atomically. Log failed,
 interrupted and rejected variants. Prevent repeat claims through dataset
 aliases, changes of model name, retries or concurrency. If no truly unseen
 history is available, say so. Demonstrate isolation with fictional data and

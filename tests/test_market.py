@@ -36,6 +36,36 @@ def test_offline_import_reopens_daily_review_after_restart(archive):
     assert data["bars"][-1]["session"] == "2025-05-09"
 
 
+def test_transient_windows_directory_lock_does_not_lose_a_reviewed_import(archive, monkeypatch):
+    rename = Path.rename
+    blocked = True
+
+    def locked_once(source, target):
+        nonlocal blocked
+        if source.name == "feed" and blocked:
+            blocked = False
+            error = PermissionError("Temporary directory lock")
+            error.winerror = 5
+            raise error
+        return rename(source, target)
+
+    monkeypatch.setattr(Path, "rename", locked_once)
+    key = market.import_feed(FIXTURE, archive)
+    assert len(market.inspect(archive, key, "EXAMPLE-02")["bars"]) == 88
+
+
+def test_permanent_directory_lock_never_publishes_a_partial_feed(archive, monkeypatch):
+    def locked(source, target):
+        error = PermissionError("Directory access denied")
+        error.winerror = 5
+        raise error
+
+    monkeypatch.setattr(Path, "rename", locked)
+    with pytest.raises(PermissionError):
+        market.import_feed(FIXTURE, archive)
+    assert not (archive / "market" / "example-eod").exists()
+
+
 @pytest.fixture
 def root(archive):
     market.import_feed(FIXTURE, archive)

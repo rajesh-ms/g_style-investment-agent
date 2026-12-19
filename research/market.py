@@ -6,6 +6,7 @@ import re
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import sleep
 
 from .market_calendar import MarketError, day, latest, sessions
 from .market_review import instant, manifest_data, reviewed_rows
@@ -54,14 +55,20 @@ def import_feed(manifest: Path, root: Path) -> str:
         (stage / "bars.json").write_bytes(bars)
         (stage / "manifest.sha256").write_bytes(digest.encode())
         (stage / "manifest.json").write_bytes(raw)
-        try:
-            stage.rename(folder)
-        except OSError:
-            if not folder.exists():
-                raise
-            previous, _, _ = _load(root, review["feed_id"])
-            if previous != digest:
-                raise MarketError("Existing feed differs; use a new feed ID") from None
+        # Windows readers can briefly lock a freshly staged directory.
+        for delay in (0.025, 0.075, 0.2, None):
+            try:
+                stage.rename(folder)
+                break
+            except OSError as exc:
+                if folder.exists():
+                    previous, _, _ = _load(root, review["feed_id"])
+                    if previous != digest:
+                        raise MarketError("Existing feed differs; use a new feed ID") from None
+                    break
+                if delay is None or getattr(exc, "winerror", None) not in (5, 32):
+                    raise
+                sleep(delay)
     return review["feed_id"]
 
 

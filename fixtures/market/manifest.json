@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "feed_id": "example-eod",
+  "label": "Fictional daily prices",
+  "provider": "Example Exchange",
+  "mode": "as_of",
+  "availability_evidence": "Fictional publication log at 22:00 UTC each session",
+  "license": {
+    "terms": "Fictional research fixture",
+    "use": true,
+    "retain": true,
+    "cost": "0",
+    "expires_at": null
+  },
+  "calendar": "XNYS",
+  "currency": "USD",
+  "basis": "as_traded",
+  "first_session": "2025-01-02",
+  "last_session": "2025-05-09",
+  "symbols": [
+    "EXAMPLE-02",
+    "EXAMPLE-03",
+    "EXAMPLE-04",
+    "EXAMPLE-INDEX"
+  ],
+  "bars": {
+    "path": "bars.json",
+    "sha256": "f88c4c62e4fe8e7615ee11bfa15746eafc453fad79d40fc886f0a3d4b5fc01a5"
+  },
+  "source": {
+    "path": "bars.json",
+    "sha256": "f88c4c62e4fe8e7615ee11bfa15746eafc453fad79d40fc886f0a3d4b5fc01a5"
+  },
+  "actions": []
+}

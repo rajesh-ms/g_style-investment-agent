@@ -1,0 +1,18 @@
+[
+  {
+    "run_id": "03259418-85dd-46f7-ac94-e20df554528e",
+    "decision_at": "2026-02-02T00:00:00Z",
+    "sources": "[{\"available_at\":\"2025-02-01T15:00:00Z\",\"issuer\":\"EXAMPLE-01\",\"operating_income\":\"18\",\"period\":\"FY1\",\"revenue\":\"100\",\"source_id\":\"sample:FY1\",\"unit\":\"USD_millions\"},{\"available_at\":\"2026-02-01T15:00:00Z\",\"issuer\":\"EXAMPLE-01\",\"operating_income\":\"25\",\"period\":\"FY2\",\"revenue\":\"125\",\"source_id\":\"sample:FY2\",\"unit\":\"USD_millions\"}]",
+    "undated": 0,
+    "snapshot_digest": "2a07c0d99e1336ec4cd14fa18f101fda965987f4bdb729e0318afddc9ac3695c",
+    "formula_version": "operating-margin/v1",
+    "answer": "{\"citations\":[\"sample:FY1#/revenue\",\"sample:FY1#/operating_income\",\"sample:FY2#/revenue\",\"sample:FY2#/operating_income\"],\"metrics\":{\"delta_pp\":\"2.0\",\"fy1_pct\":\"18.0\",\"fy2_pct\":\"20.0\"},\"reason\":null,\"status\":\"verified\",\"summary\":\"No cause established from these figures.\"}"
+  },
+  {
+    "feedback_id": "3284ceb3-7d1d-4202-93b7-21c60d860e60",
+    "run_id": "03259418-85dd-46f7-ac94-e20df554528e",
+    "submission_id": "b239d414-f72f-479d-aaec-bdaa3259300e",
+    "category": "presentation",
+    "note": "Fictional receipt"
+  }
+]

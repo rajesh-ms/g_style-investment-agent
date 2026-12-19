@@ -1,0 +1,83 @@
+.desk { overflow-wrap: anywhere; }
+.desk fieldset { min-width: 0; border: 0; margin: 0; padding: 0; }
+.desk label, .desk select, .desk input { min-width: 0; }
+.desk p strong { color: var(--ink); }
+.desk small { display: block; margin-top: 8px; }
+.desk .rule { border-top: 1px solid var(--line); margin-top: 20px; }
+.rule legend { float: left; padding: 16px 0 12px; font-size: 1.0625rem; font-weight: 650; }
+
+.grid {
+  clear: both;
+  display: grid;
+  gap: 14px 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  margin-top: 18px;
+}
+
+.actions, .steps, .dates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.actions { margin-top: 20px; justify-content: flex-end; gap: 8px 24px; }
+.desk a, .desk summary {
+  cursor: pointer;
+  color: var(--teal);
+  min-height: 44px;
+  padding-block: 10px;
+  font-weight: 600;
+  text-underline-offset: .22em;
+}
+.desk a:hover, .desk summary:hover { color: var(--ink); text-decoration: underline; }
+
+.figure {
+  display: grid;
+  grid-template-columns: minmax(84px, 19%) minmax(0, 1fr);
+  gap: 12px;
+  margin: 20px 0 0;
+  padding-block: 16px;
+  border-block: 1px solid var(--line);
+  font-size: .875rem;
+  color: var(--subtle);
+}
+
+.figure svg { display: block; width: 100%; height: 180px; }
+.figure svg * { vector-effect: non-scaling-stroke; }
+.axes { display: grid; grid-template-rows: 102px 1fr; }
+.axes strong { display: block; color: var(--ink); }
+.dates { margin-top: 6px; }
+.dates span:only-child { margin: auto; }
+.current { margin: 16px auto 0; text-align: center; }
+.steps { justify-content: center; color: var(--subtle); font-size: .875rem; }
+
+.desk table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: right;
+  margin-top: 18px;
+}
+
+.desk caption { font-weight: 650; text-align: left; }
+.desk th, .desk td { padding: 8px; }
+.desk th:first-child { text-align: left; width: 30%; }
+.desk thead { font-size: .875rem; color: var(--subtle); }
+.desk tbody th { font-weight: 500; }
+.desk tbody tr, .desk details { border-top: 1px solid var(--line); }
+.desk tr[aria-current] { background: var(--wash); }
+.desk tr[aria-current] > * { font-weight: 650; }
+
+@media (max-width: 700px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .actions > * { width: 100%; text-align: center; }
+  .desk table, .steps button { font-size: .875rem; }
+  .steps { gap: 8px; }
+  .desk th, .desk td { padding: 8px 2px; }
+  .desk th:first-child { width: 32%; }
+  .desk th:last-child { width: 28%; }
+  .dates { gap: 4px; }
+}

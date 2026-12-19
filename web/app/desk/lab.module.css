@@ -1,0 +1,38 @@
+.lab, .lab article, .experiment, .case {
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.lab { margin-bottom: 14px; }
+.lab form { display: grid; gap: 12px; margin-top: 12px; }
+.lab form > *, .pair > * { min-width: 0; }
+.lab article { scroll-margin-block: 18px; }
+.lab article:target { background-color: var(--wash); }
+.lab [role="status"], .lab ins { color: var(--teal); }
+.lab [role="status"]:empty { display: none; }
+.lab code, .lab ins, .lab del { display: block; margin-block: 8px; }
+.lab ins { text-decoration: none; font-weight: 600; }
+.lab del { color: var(--subtle); }
+.lab summary { color: var(--teal); cursor: pointer; padding-block: 10px; min-height: 44px; font-weight: 600; }
+.lab summary:hover { text-decoration: underline; text-underline-offset: .22em; }
+.lab p { white-space: pre-wrap; margin-block: 6px 10px; }
+.experiment label, .experiment button { margin-top: 14px; }
+.lab pre { max-height: 22rem; overflow: auto; }
+.lab .results { margin-block: 20px; }
+.results table { width: 100%; font-size: .875rem; border-collapse: collapse; table-layout: fixed; }
+.results caption { text-align: left; font-size: 1rem; font-weight: 650; padding-block: 10px; }
+.results th, .results td { padding: 6px 4px; text-align: right; border-bottom: 1px solid var(--line); }
+.results th:first-child { text-align: left; width: 40%; }
+.results tbody th { color: var(--subtle); font-weight: 500; }
+.results thead { background: var(--wash); }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-block: 14px; }
+.pair p, .pair strong { font-size: .9375rem; }
+.pair small { margin-bottom: 8px; }
+@media (max-width: 560px) {
+  .pair { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .lab button { max-width: 100%; padding-inline: 12px; }
+  .lab button[class~="link"] { padding-inline: 0; }
+}

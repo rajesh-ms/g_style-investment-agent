@@ -1,0 +1,49 @@
+.desk { overflow-wrap: anywhere; }
+.desk fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.desk fieldset fieldset { margin-top: 20px; border-top: 1px solid var(--line); }
+.desk legend, .desk h3 { padding: 0; font-weight: 650; font-size: 1.0625rem; }
+.desk legend { float: left; padding-top: 16px; }
+.desk h3 { margin-top: 24px; }
+.desk input, .desk label, .desk select, .desk button { min-width: 0; max-width: 100%; }
+.desk small { display: block; margin-block: 8px; }
+.desk p strong { color: var(--ink); }
+.desk .notice { margin: 0 0 16px; }
+.grid {
+  display: grid;
+  clear: both;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+  padding: 14px 0;
+  align-items: end;
+}
+.desk a, .desk summary {
+  color: var(--teal);
+  font-weight: 600;
+  min-height: 44px;
+  padding-block: 10px;
+  text-underline-offset: .22em;
+  cursor: pointer;
+}
+.desk a { display: inline-block; }
+.desk a:hover, .desk summary:hover { color: var(--ink); text-decoration: underline; }
+.desk details { margin-top: 12px; border-top: 1px solid var(--line); }
+.desk button[type="submit"] { margin: 16px 0 0 auto; }
+.scroll { overflow-x: auto; margin-block: 12px; }
+.scroll table { border-collapse: collapse; width: 100%; font-size: .875rem; white-space: nowrap; }
+.scroll th, .scroll td { padding: 9px 7px; text-align: right; border-bottom: 1px solid var(--line); }
+.scroll th:first-child, .scroll td:nth-child(-n+3) { text-align: left; }
+.scroll thead { color: var(--subtle); }
+.scroll th:first-child { position: sticky; left: 0; background: var(--paper); box-shadow: 1px 0 var(--line); }
+.desk .cue { display: none; }
+@media (max-width: 820px) {
+  .desk .cue { display: block; }
+}
+.history { list-style: none; margin: 14px 0 0; padding: 0; }
+.history li { display: flex; gap: 12px; justify-content: space-between; border-top: 1px solid var(--line); }
+.history small { margin: 0 0 12px; }
+.history a[aria-current] { color: var(--ink); text-decoration: none; }
+@media (max-width: 700px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .desk button { width: 100%; }
+  .history li { display: block; }
+}

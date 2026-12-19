@@ -1,0 +1,115 @@
+{
+  "set_id": "example-03",
+  "issuer": "EXAMPLE-03",
+  "cik": "9999999903",
+  "periods": ["2023-12-31", "2024-12-31"],
+  "policy": "filing-day-plus-one-0500z/v1",
+  "review": {
+    "approved": true,
+    "permitted_use": "Fictional test evidence only",
+    "retention": "Retain with synthetic test suite",
+    "coverage": "Two consecutive calendar years and one amendment",
+    "date_precision": "Filing day and acceptance to the second",
+    "acquisition": "Locally authored examples; URLs are illustrative",
+    "cost": "None"
+  },
+  "filings": [
+    {
+      "form": "10-K",
+      "accession": "9999999903-24-000001",
+      "cik": "9999999903",
+      "period_start": "2023-01-01",
+      "period_end": "2023-12-31",
+      "filed": "2024-02-15",
+      "accepted": "2024-02-15T09:00:00-05:00",
+      "documents": {
+        "index": {
+          "url": "https://www.sec.gov/Archives/edgar/data/9999999903/999999990324000001/9999999903-24-000001-index.htm",
+          "path": "first-index.htm",
+          "sha256": "579757bea9ae4e89e4613168baed83a94984a366ac2905e61ca22a6a24b2000e",
+          "retrieved": "2026-01-02T10:00:00Z"
+        },
+        "primary": {
+          "url": "https://www.sec.gov/Archives/edgar/data/9999999903/999999990324000001/first.htm",
+          "path": "first.htm",
+          "sha256": "21c4a34f151864152206322e5357b9444af9e2bde8feb78699bdb1f0da4f4377",
+          "retrieved": "2026-01-02T10:00:01Z"
+        },
+        "instance": {
+          "url": "https://www.sec.gov/Archives/edgar/data/9999999903/999999990324000001/first.xml",
+          "path": "first.xml",
+          "sha256": "f9ebd0659d8cf065a2ad13d2e594023a3bce18f93c1eb0c55011daa9399ff5f2",
+          "retrieved": "2026-01-02T10:00:02Z"
+        }
+      },
+      "primary_hash": "21c4a34f151864152206322e5357b9444af9e2bde8feb78699bdb1f0da4f4377",
+      "statement": {
+        "table": 1, "header_row": 1, "column": 2, "scale": 1000000,
+        "revenue": {"concept": "{http://fasb.org/us-gaap/2023}Revenues", "row": 2, "label": "Total revenues", "usd": "150000000"},
+        "operating_income": {"concept": "{http://fasb.org/us-gaap/2023}OperatingIncomeLoss", "row": 3, "label": "Operating income", "usd": "12000000"}
+      }
+    },
+    {
+      "form": "10-K",
+      "accession": "9999999903-25-000001",
+      "cik": "9999999903",
+      "period_start": "2024-01-01",
+      "period_end": "2024-12-31",
+      "filed": "2025-02-14",
+      "accepted": "2025-02-13T19:00:00-05:00",
+      "documents": {
+        "index": {
+          "url": "https://www.sec.gov/Archives/edgar/data/9999999903/999999990325000001/9999999903-25-000001-index.htm",
+          "path": "second-index.htm",
+          "sha256": "8388e730539093cfd82e30e8318db1c7fdc4a566e4f20b543872652aed35d105",
+          "retrieved": "2026-01-02T10:01:00Z"
+        },
+        "primary": {
+          "url": "https://www.sec.gov/Archives/edgar/data/9999999903/999999990325000001/second.htm",
+          "path": "second.htm",
+          "sha256": "dc3dca8f3c3f8ced2ca33b2d910b6e75006167b9047c2837a78548bb855577af",
+          "retrieved": "2026-01-02T10:01:01Z"
+        },
+        "instance": {
+          "url": "https://www.sec.gov/Archives/edgar/data/9999999903/999999990325000001/second.xml",
+          "path": "second.xml",
+          "sha256": "abd9818835fbd10e67d51a42cf6d751c1927628e58a6b04335913f68f7bcf382",
+          "retrieved": "2026-01-02T10:01:02Z"
+        }
+      },
+      "primary_hash": "dc3dca8f3c3f8ced2ca33b2d910b6e75006167b9047c2837a78548bb855577af",
+      "statement": {
+        "table": 1, "header_row": 1, "column": 2, "scale": 1000000,
+        "revenue": {"concept": "{http://fasb.org/us-gaap/2024}Revenues", "row": 2, "label": "Total revenues", "usd": "200000000"},
+        "operating_income": {"concept": "{http://fasb.org/us-gaap/2024}OperatingIncomeLoss", "row": 3, "label": "Operating income", "usd": "22000000"}
+      }
+    },
+    {
+      "form": "10-K/A",
+      "accession": "9999999903-25-000002",
+      "cik": "9999999903",
+      "period_start": "2024-01-01",
+      "period_end": "2024-12-31",
+      "filed": "2025-05-02",
+      "accepted": "2025-05-02T08:30:00-04:00",
+      "documents": {
+        "index": {
+          "url": "https://www.sec.gov/Archives/edgar/data/9999999903/999999990325000002/9999999903-25-000002-index.htm",
+          "path": "amendment-index.htm",
+          "sha256": "22f6b6dbf2cdd2405366a0d3c942a296cf8130876ebc485abb5b38fbd1e8bad1",
+          "retrieved": "2026-01-02T10:02:00Z"
+        },
+        "primary": {
+          "url": "https://www.sec.gov/Archives/edgar/data/9999999903/999999990325000002/amendment.htm",
+          "path": "amendment.htm",
+          "sha256": "73888a217aa6319f6df3679d182f8ee3dec7b608f2ded12a648189c2bb3d7dac",
+          "retrieved": "2026-01-02T10:02:01Z"
+        }
+      },
+      "primary_hash": "73888a217aa6319f6df3679d182f8ee3dec7b608f2ded12a648189c2bb3d7dac",
+      "original": "9999999903-25-000001",
+      "scope": "non_financial",
+      "note": "This amendment adds board committee disclosures only. The financial statements are unchanged."
+    }
+  ]
+}

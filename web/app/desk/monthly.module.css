@@ -1,0 +1,24 @@
+.measures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 12px 20px;
+  margin: 14px 0;
+}
+
+.deciles { margin: 16px 0; font-size: .875rem; }
+.deciles figcaption { font-weight: 600; margin-bottom: 6px; }
+.deciles > div {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 3em 1fr 6em;
+  min-height: 26px;
+}
+.deciles > div > span:last-child { text-align: right; }
+.track { position: relative; align-self: stretch; }
+.track::before {
+  content: "";
+  position: absolute;
+  inset: 0 50% 0 auto;
+  border-left: 1px solid var(--line);
+}
+.track span { position: absolute; top: 25%; height: 50%; }

@@ -1,6 +1,6 @@
 # Investment research assistant | Architecture and first release
 
-**Status:** Design for review · 18 December 2026
+**Status:** Approved for local M01 implementation · 18 December 2026. Publication and deployment require separate approval.
 
 **Audience:** A single investor using a local application for US equities, starting with end-of-day research.
 
@@ -101,7 +101,7 @@ Use SQLite for local application state. Add DuckDB and Parquet when multi-period
 
 ## First milestone: explain one margin change and take feedback
 
-This is a proposed proving step before real data or model integration. Demonstrate a complete path through chat, computation, evidence, replay and feedback without credentials. The first acceptance scenario is deliberately deterministic, not a claim of an operational AI analyst.
+This is the proving step before real data or model integration. Demonstrate a complete path through chat, computation, evidence, replay and feedback without credentials. The first acceptance scenario is deliberately deterministic, not a claim of an operational AI analyst.
 
 **Fixture:** A fictional issuer `EXAMPLE-01` reports annual USD figures in millions. `FY1` revenue 100 and operating income 18 are available 2025-02-01 at 15:00 UTC. `FY2` revenue 125 and operating income 25 are available 2026-02-01 at 15:00 UTC. The source IDs are `sample:FY1` and `sample:FY2`; each includes a locator for each input. The default decision time is `2026-02-02T00:00:00Z`.
 

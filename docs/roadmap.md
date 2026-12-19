@@ -2,9 +2,9 @@
 
 The plan starts with a reproducible answer, not fourteen integrations. Each row ends in an observable result. The IDs are planning references, not published issues. Dependencies are the minimum prerequisites, not a requirement to ship every preceding row.
 
-**December 19, 2026 · M01–M11 implemented and tested on `feat/research-workflows`.**
-The [acceptance record](workflow-verification.md) maps each row to a check and
-its limits. This is local development evidence, not deployment approval,
+**December 19, 2026 · M01–M17 implemented and tested locally on `feat/research-workflows`.**
+The [desk checks](workflow-verification.md) and [Forecast Lab checks](forecast-verification.md)
+describe the evidence and its limits. This is local development evidence, not deployment approval,
 live performance or authorization to trade.
 
 | ID | Outcome | Blocked by | Demo and acceptance check |
@@ -20,6 +20,21 @@ live performance or authorization to trade.
 | M09 | Review forecast and setup outcomes | M08 | Register a forecast before the result, resolve at a fixed horizon against a named benchmark, and show pending, expired, abstained and resolved counts. Distinguish correct process from profitable outcome. |
 | M10 | Backtest an explicit selection rule | M07, M08 | Show a reviewed rule, universe and cost model with point-in-time eligibility. Compare with a hand-checked portfolio and benchmark. Reject ambiguity, log all tried variants and reserve an untouched time window. |
 | M11 | Review learning across the team | M04, M05, M09 | Attribute verified errors to data, retrieval, reasoning or execution. Compare single-model, parallel and targeted-peer workflows. Present measured gains and regressions for a separate release decision. |
+
+### Forecast Lab
+
+The [design](superpowers/specs/2026-12-19-forecast-lab-design.md),
+[implementation plan](superpowers/plans/2026-12-19-forecast-lab.md) and
+[operator guide](forecast.md) cover M12–M17.
+
+| ID | Acceptance check |
+| --- | --- |
+| M12 | Refit all four controls and reconcile the private archive without reading answers into the fit. |
+| M13 | Inspect dated accounting, price, macro and text evidence and missing-source reasons. |
+| M14 | Compare expanded regression, trees, autoregression, calibration, correction and blend. |
+| M15 | Inspect opposing evidence, targeted challenge, reply and remaining disagreement. |
+| M16 | Compare matched errors and downside recall; keep holdout and forward cohorts separate. |
+| M17 | Run the same study through the CLI and accessible desk, verify replay and reproduce explicitly. |
 
 **Release rule:** Passing M04 tests is not authorization to activate a candidate.
 Only the owner can approve a specific reviewed change.

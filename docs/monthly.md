@@ -126,9 +126,34 @@ tape against the next registration if one exists. The next account carries
 reconciled cash and shares through its decision close. A continuing account
 reports cumulative periods as well as a latest-period summary based on
 its actual starting equity. The old return label still needs the next
-opening price. A missed
-registration cannot be backdated. Unknown recoveries and incomplete
+opening price. A missed registration cannot be backdated.
+Unknown recoveries and incomplete
 observations remain visible. Corrections are linked records.
+
+## Local verification · December 19, 2026
+
+The [plan](superpowers/plans/2026-12-19-monthly-selection.md) was exercised
+with the following **fictional** acceptance cases:
+
+- A 36-decision study retained 500 names and selected 50 per rule across
+  27 locked months. All four accounts reconciled over 565 daily marks,
+  including final liquidation. The three interval lengths and five stress
+  diagnostics ran. The rehearsal was not eligible for promotion.
+- A simulated paper registration used separate daily imports for 20
+  sessions including the exit and resolved 500 observations. Clock
+  injection preserved its simulated status. Other checks rejected late
+  capture, changed carry, missing ancestor archives and reused dates.
+- The production desk loaded the saved study at widths of 320, 390 and
+  1,280 pixels. It showed 27 month choices, 500 ranking rows and a working
+  parent link. The browser suite also exercises incomplete and empty records.
+
+Run the following after the [repository setup](../README.md). The project
+suite includes additional opt-in checks; a skipped test is not a pass.
+
+```powershell
+python -m pytest -q -W error -k monthly
+npm.cmd --prefix web run test:e2e -- monthly.spec.ts
+```
 
 ## Limits
 

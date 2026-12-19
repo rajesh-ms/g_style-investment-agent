@@ -1,7 +1,7 @@
 # Monthly stock selection and paper evaluation
 
-**Status:** Proposed M19–M23 design, December 19, 2026. M18 repairs the
-[approved Forecast Lab contracts](2026-12-19-forecast-lab-design.md) first.
+**Status:** Approved December 19, 2026 for autonomous local implementation
+through M23. M18 repaired the [Forecast Lab contracts](2026-12-19-forecast-lab-design.md).
 
 ## Purpose and boundaries
 
@@ -152,7 +152,7 @@ outcomes only as they arrive. Resolve the complete group, retain pending
 or unresolved exposures, and link corrections without overwriting originals.
 Reproduce from the journal without model or network calls.
 
-## Boundary decisions proposed after builder review
+## Boundary decisions after builder review
 
 - Require verifiable contemporaneous capture, including the original
   retrieval instant, for historical as-of eligibility. A subsequently

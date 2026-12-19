@@ -2,6 +2,11 @@
 
 The plan starts with a reproducible answer, not fourteen integrations. Each row ends in an observable result. The IDs are planning references, not published issues. Dependencies are the minimum prerequisites, not a requirement to ship every preceding row.
 
+**December 19, 2026 · M01–M11 implemented and tested on `feat/research-workflows`.**
+The [acceptance record](workflow-verification.md) maps each row to a check and
+its limits. This is local development evidence, not deployment approval,
+live performance or authorization to trade.
+
 | ID | Outcome | Blocked by | Demo and acceptance check |
 | --- | --- | --- | --- |
 | M01 | [Explain one margin change](superpowers/plans/2026-12-18-first-research-loop.md) | None | Inspect four fictional inputs, replay after restart, report a problem, move the cutoff back and see the comparison withheld. |
@@ -16,7 +21,8 @@ The plan starts with a reproducible answer, not fourteen integrations. Each row 
 | M10 | Backtest an explicit selection rule | M07, M08 | Show a reviewed rule, universe and cost model with point-in-time eligibility. Compare with a hand-checked portfolio and benchmark. Reject ambiguity, log all tried variants and reserve an untouched time window. |
 | M11 | Review learning across the team | M04, M05, M09 | Attribute verified errors to data, retrieval, reasoning or execution. Compare single-model, parallel and targeted-peer workflows. Present measured gains and regressions for a separate release decision. |
 
-**Suggested order:** Complete M01–M03, then prioritize M04 and M05. M07 and M08 can proceed independently after M06. Do not ship an automatically generated behavior change until M04's approval checks work, even when other features can be demonstrated earlier.
+**Release rule:** Passing M04 tests is not authorization to activate a candidate.
+Only the owner can approve a specific reviewed change.
 
 ## What earns another dependency?
 

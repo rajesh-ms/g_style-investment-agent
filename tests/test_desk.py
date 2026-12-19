@@ -56,3 +56,12 @@ def test_price_catalog_exposes_only_imported_feeds(tmp_path):
         feed, = client.get("/desk/market/catalog").json()["feeds"]
         assert feed["feed_id"] == "example-eod" and "EXAMPLE-02" in feed["symbols"]
         assert "path" not in feed
+
+
+def test_simulation_routes_require_explicit_inputs(tmp_path):
+    with TestClient(create_app(tmp_path / "db", FIXTURES / "example-01.json")) as client:
+        for route in ("portfolios", "setups", "outcomes", "backtests"):
+            resp = client.post(f"/desk/{route}/preview", json={})
+            assert resp.status_code in (409, 422), route
+        assert client.post("/desk/lab/activate", json={}).status_code == 404
+        assert client.post("/desk/orders", json={}).status_code == 404

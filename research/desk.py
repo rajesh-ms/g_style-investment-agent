@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
 
-from . import comparison, followup, lab, market, valuation
+from . import backtest, comparison, followup, lab, learning, market, outcomes, portfolio, setups, valuation
 from .journal import IntegrityError, Journal, SubmissionConflict
 from .studies import StudyBook
 
@@ -36,4 +36,9 @@ def install(app: FastAPI, journal: Journal, reviews: Path, comparison_sets: tupl
     comparison.install(router, book, comparison_sets)
     market.install(router, market_root)
     valuation.install(router, book, market_root)
+    portfolio.install(router, book, market_root)
+    setups.install(router, book, market_root)
+    outcomes.install(router, book, market_root)
+    backtest.install(router, book, market_root)
+    learning.install(router, book, market_root)
     app.include_router(router)

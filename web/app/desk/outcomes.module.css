@@ -1,0 +1,47 @@
+.desk { overflow-wrap: anywhere; }
+.desk fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.desk label, .desk select, .desk input { min-width: 0; }
+.desk p strong { color: var(--ink); }
+.desk small { display: block; margin-top: 8px; }
+.desk :global(.primary) { margin-top: 16px; margin-left: auto; }
+.desk a, .desk summary {
+  display: block;
+  width: fit-content;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--teal);
+  font-weight: 600;
+  padding-block: 10px;
+  text-underline-offset: .22em;
+}
+.desk summary { display: list-item; margin-inline-start: 18px; }
+.desk a:hover, .desk summary:hover { color: var(--ink); text-decoration: underline; }
+.desk form label { margin-top: 12px; }
+.desk .grid label { margin-top: 0; }
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+  align-items: end;
+  margin: 18px 0;
+}
+.line { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 16px; }
+.desk table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-top: 16px;
+  text-align: right;
+}
+.desk th, .desk td { padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.desk caption, .desk th:first-child { text-align: left; }
+.desk caption { font-weight: 600; }
+.desk thead { font-size: .875rem; color: var(--subtle); }
+.desk tbody th { font-weight: 500; }
+@media (max-width: 700px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .desk :global(.primary) { width: 100%; }
+  .desk table { font-size: .875rem; }
+  .desk th, .desk td { padding: 8px 2px; }
+  .desk th:first-child { width: 31%; }
+}

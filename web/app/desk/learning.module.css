@@ -1,0 +1,56 @@
+.desk { overflow-wrap: anywhere; }
+.fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  margin: 20px 0 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.controls { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; }
+.fields label, .fields select { min-width: 0; }
+.fields select[multiple] { padding: 4px; }
+.fields option { padding: 6px; white-space: normal; }
+.fields button { justify-self: start; }
+.section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.desk small, .desk code, .section > a { display: block; margin-top: 6px; }
+.desk h3, .desk button { margin-top: 12px; }
+.section h3, .fields button { margin-top: 0; }
+.desk summary {
+  padding-block: 10px;
+  min-height: 44px;
+  color: var(--teal);
+  cursor: pointer;
+  font-weight: 600;
+}
+.desk summary:hover, .desk a:hover { color: var(--ink); text-decoration: underline; }
+.desk summary span { display: block; color: var(--ink); font-size: .875rem; font-weight: 500; }
+.desk details[open] { padding-bottom: 12px; }
+.desk details[open] > summary { color: var(--ink); }
+.desk pre {
+  font-size: .875rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 22rem;
+  overflow: auto;
+}
+.desk table { width: 100%; margin-top: 16px; border-collapse: collapse; font-size: .9375rem; }
+.desk th, .desk td { border-bottom: 1px solid var(--line); text-align: right; padding: 10px 4px; }
+.desk thead { color: var(--subtle); font-size: .875rem; }
+.desk th:first-child { text-align: left; }
+.desk ol { padding-inline-start: 1.8rem; }
+.desk li { border-bottom: 1px solid var(--line); padding: 4px 0; }
+.desk li::marker { color: var(--subtle); }
+@media (min-width: 701px) {
+  .desk summary span { display: inline; margin-left: 16px; }
+}
+@media (max-width: 700px) {
+  .controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .controls label:first-child { grid-column: 1 / -1; }
+  .desk table { font-size: .875rem; table-layout: fixed; }
+  .desk th, .desk td { padding-inline: 2px; }
+  .desk th:first-child { width: 28%; }
+  .desk thead th { vertical-align: bottom; hyphens: auto; }
+  .fields button { width: 100%; }
+}

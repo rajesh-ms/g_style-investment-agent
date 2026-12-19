@@ -1,0 +1,81 @@
+import { expect, test, type Page } from "./journal";
+
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const receipt = (page: Page) => page.getByRole("region", { name: "Outcome receipt" });
+
+test("review a forecast, resolve once and keep voluntary observations separate", async ({ page }) => {
+  await page.goto("/?tool=outcomes");
+  await button(page, "Load fictional example").press("Enter");
+  await button(page, "Review registration").press("Enter");
+  const preview = page.getByRole("region", { name: "Outcome preview" });
+  await expect(preview).toContainText("Historical simulation");
+  await page.getByLabel("Target close (USD)").fill("115");
+  await expect(preview).toHaveCount(0);
+  await page.getByLabel("Process review").selectOption("failed");
+  await button(page, "Review registration").click();
+  await expect(preview).toContainText("115");
+  await button(page, "Confirm registration").press("Enter");
+  await expect(page).toHaveURL(/\?tool=outcomes&record=[\da-f-]+$/);
+  await expect(receipt(page)).toContainText("pending");
+  await button(page, "Review resolution").click();
+  await expect(preview).toContainText("Brier score");
+  await expect(receipt(page)).toContainText("pending");
+  await button(page, "Confirm resolution").click();
+  await expect(receipt(page)).toContainText("Process: failed");
+  await expect(receipt(page)).toContainText("0.04");
+  await expect(button(page, "Review resolution")).toHaveCount(0);
+  await page.getByLabel("Actual net return (fraction)").fill("-0.1");
+  await button(page, "Review observation").click();
+  await expect(preview).toContainText("-0.1");
+  await button(page, "Confirm observation").click();
+  await expect(receipt(page)).toContainText("Voluntary actual return");
+  await page.reload();
+  await button(page, "Replay outcome").click();
+  await expect(receipt(page)).toContainText("Replay matched");
+  await expect(page.getByRole("region", { name: "Scorecard" })).toContainText("1 resolved");
+  await page.getByRole("link", { name: "New forecast" }).click();
+  await page.getByRole("link", { name: /EXAMPLE-02.*resolved/ }).click();
+  await expect(receipt(page)).toContainText("0.04");
+});
+
+test("backdating is refused without losing the draft; missing prices expire", async ({ page }) => {
+  await page.goto("/?tool=outcomes");
+  await button(page, "Load fictional example").click();
+  await page.getByLabel("Evidence mode").selectOption("prospective");
+  await button(page, "Review registration").click();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText(/future/i);
+  await expect(button(page, "Confirm registration")).toHaveCount(0);
+  await expect(page.getByLabel("Probability (0–1)")).toHaveValue("0.8");
+  await page.getByLabel("Evidence mode").selectOption("historical");
+  await page.getByLabel("Horizon session").fill("2025-05-12");
+  await page.getByLabel("Evidence deadline (UTC)").fill("2025-05-12T22:00:00Z");
+  await button(page, "Review registration").click();
+  await button(page, "Confirm registration").click();
+  await button(page, "Review resolution").click();
+  await button(page, "Confirm resolution").click();
+  await expect(receipt(page)).toContainText("expired");
+  await expect(receipt(page)).not.toContainText("Brier score");
+});
+
+test("follow a setup to its simulated fill on a phone; clear unverified replay", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/?tool=setups");
+  await button(page, "Load fictional example").click();
+  await button(page, "Review setup").click();
+  await button(page, "Confirm setup").click();
+  const trigger = page.getByRole("link", { name: "Review outcome" });
+  await trigger.click();
+  await button(page, "Load fictional example").click();
+  await button(page, "Review registration").click();
+  await button(page, "Confirm registration").click();
+  await button(page, "Review resolution").click();
+  await button(page, "Confirm resolution").click();
+  await expect(receipt(page)).toContainText("Simulated fill");
+  await expect(receipt(page).getByRole("link", { name: "Open setup" })).toBeVisible();
+  await expect(receipt(page)).toContainText("Drawdown");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  await page.route("**/api/desk/outcomes/*/replay", route => route.fulfill({ status: 409 }));
+  await button(page, "Replay outcome").click();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText(/verified/i);
+  await expect(receipt(page)).toHaveCount(0);
+});

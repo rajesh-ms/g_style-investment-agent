@@ -94,3 +94,33 @@ def test_live_challenger_stays_within_budget(tmp_path):
         assert [m["kind"] for m in result["exchange"]] == ["initial", "initial", "challenge", "reply", "revision"]
         assert 5 <= result["usage"]["calls"] <= 8
         assert client.post("/desk/studies/" + study["study_id"] + "/replay").json() == study
+
+
+@MODEL
+def test_live_protocols_use_identical_inputs_and_reopen_without_the_bridge(tmp_path, monkeypatch):
+    sets = ("example-02", "example-03", "example-04")
+    for key in sets:
+        import_set(FIXTURES / "filings" / key / "manifest.json", tmp_path)
+    db = tmp_path / "learning.db"
+    with TestClient(create_app(db, FIXTURES / "example-01.json", archive_root=tmp_path,
+                               comparison_sets=sets)) as client:
+        body = {"set_ids": list(sets), "decision_at": "2025-05-03T05:00:00Z", "shock_pp": "-2.0",
+                "criterion": "projected_operating_margin", "protocol": "single", "mode": "local"}
+        preview = client.post("/desk/comparisons/preview", json=body).json()
+        comparison = submit(client, "comparisons", {**body, "preview_digest": preview["preview_digest"]})
+        request = {"comparison_id": comparison["study_id"], "repetitions": 1, "mode": "copilot", "calls": 8}
+        preview = client.post("/desk/learning/preview", json=request)
+        assert preview.status_code == 200
+        context = preview.json()
+        assert context["outbound"] and "EXAMPLE-" not in str(context["outbound"])
+        assert len(context["order"]) == 4
+        study = submit(client, "learning", {**request, "preview_digest": context["preview_digest"]})
+        result = study["result"]
+        assert set(result["protocols"]) == {"single", "parallel", "targeted", "challenger"}
+        assert result["attempts"] == 4 and result["failures"] == 0
+        assert all(0 < p["calls"] <= 8 for p in result["protocols"].values())
+        assert {trial["snapshot_digest"] for trial in result["trials"]} == {comparison["result"]["evidence_digest"]}
+        print("Matched live trials:", {name: row["calls"] for name, row in result["protocols"].items()})
+    monkeypatch.setenv("RESEARCH_COPILOT_KEY_FILE", "")
+    with TestClient(create_app(db, tmp_path / "no-legacy-fixture", archive_root=tmp_path)) as client:
+        assert client.post("/desk/studies/" + study["study_id"] + "/replay").json() == study

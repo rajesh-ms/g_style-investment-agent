@@ -7,6 +7,11 @@ import { FollowUp, readFollowUp, type FollowUpStudy } from "./desk/FollowUp";
 import { Comparison } from "./desk/Comparison";
 import { Lab } from "./desk/Lab";
 import { Valuation } from "./desk/Valuation";
+import { Portfolio } from "./desk/Portfolio";
+import { Setups } from "./desk/Setups";
+import { Outcomes } from "./desk/Outcomes";
+import { Backtest } from "./desk/Backtest";
+import { Learning } from "./desk/Learning";
 import { request, type FilingSet, type Run } from "./research";
 
 const QUESTION = "How did operating margin change?";
@@ -69,6 +74,11 @@ const workspaces = [
   { key: "research", name: "Research", panel: MarginDesk },
   { key: "compare", name: "Compare", panel: Comparison },
   { key: "valuation", name: "Valuation", panel: Valuation },
+  { key: "portfolio", name: "Portfolio", panel: Portfolio },
+  { key: "setups", name: "Setups", panel: Setups },
+  { key: "outcomes", name: "Outcomes", panel: Outcomes },
+  { key: "backtest", name: "Backtest", panel: Backtest },
+  { key: "learning", name: "Learning", panel: Learning },
 ];
 
 export default function ResearchDesk() {

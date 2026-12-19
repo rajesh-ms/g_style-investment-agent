@@ -479,6 +479,9 @@ export function Comparison() {
       </section>}
       {study && <section className="answer" aria-label="Comparison results" tabIndex={-1} ref={focus}>
         <Findings study={study} />
+        <a className="link" href={`/?tool=learning&comparison=${encodeURIComponent(study.study_id)}`}>
+          Compare review protocols
+        </a>
         <button className="link" disabled={!!pending} onClick={() => perform("replay")}>
           {pending === "replay" ? "Checking comparison…" : "Replay comparison"}
         </button>

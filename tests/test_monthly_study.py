@@ -123,3 +123,22 @@ def test_unpriced_delisting_remains_in_the_account_and_bounds_are_not_training_l
     low, high = result["recovery_bounds"]
     assert low["equity"]["equal_weight"] < high["equity"]["equal_weight"]
     assert result["decision"]["verdict"] in {"invalid", "inconclusive"}
+
+
+def test_execution_never_uses_a_mark_corrected_after_the_next_decision():
+    from research.monthly import example, study
+    from research.studies import fingerprint
+
+    data = example.dataset()
+    policy = example.policy()
+    dev = study.develop(data, policy)
+    before = study.evaluate(data, dev)
+    original = next(r for r in data["bars"] if r["id"] == "DEMO-0001" and r["session"] == "2022-11-30")
+    stamp = "2023-05-01T18:00:00Z"
+    correction = dict(original, close=500, revision=2, supersedes=original["digest"],
+                      retrieved_at=stamp, available_at=stamp)
+    del correction["digest"]
+    data["bars"].append(dict(correction, digest=fingerprint(correction)))
+    after = study.evaluate(data, dev)
+    for account in ("equal_weight", "momentum"):
+        assert after["accounts"][account]["periods"][:2] == before["accounts"][account]["periods"][:2]

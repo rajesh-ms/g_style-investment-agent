@@ -37,11 +37,12 @@ The [design](superpowers/specs/2026-12-19-forecast-lab-design.md),
 | M17 | Run the same study through the CLI and accessible desk, verify replay and reproduce explicitly. |
 | M18 | [Forecast integrity](forecast-verification.md#m18-integrity-checks): keep later events out of signals, isolate test periods and verify both outcome and position histories. |
 
-### Monthly selection (proposed)
+### Monthly selection (M19–M23)
 
 The [monthly experiment](superpowers/specs/2026-12-19-monthly-selection-design.md)
-is separate from the quarterly price study. These are acceptance criteria,
-not historical performance claims.
+is separate from the quarterly price study. See the [operator guide](monthly.md)
+for running the local rehearsal and the remaining real-data requirements.
+These acceptance criteria are not historical performance claims.
 
 | ID | Acceptance check |
 | --- | --- |

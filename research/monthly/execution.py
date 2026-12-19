@@ -10,9 +10,16 @@ def initial(cash: float = 100_000) -> dict:
     return dict(cash=cash, shares={}, prices={}, liquidity={}, sectors={})
 
 
+def _liquidity(state, snapshot):
+    if "liquidity_by_id" in snapshot:
+        return snapshot["liquidity_by_id"]
+    return state["liquidity"] | {m["id"]: m["liquidity"] for m in snapshot["members"]}
+
+
 def _order(k, delta, price, liquidity):
+    cap = floor(liquidity.get(k, 0) / 1000 / price)
     return dict(id=k, side="buy" if delta > 0 else "sell", requested=abs(delta),
-                reference=price, quantity=min(floor(abs(delta)), floor(liquidity / 1000 / price)),
+                reference=price, quantity=min(floor(abs(delta)), cap),
                 limit=1.01 * price if delta > 0 else None)
 
 
@@ -24,6 +31,7 @@ def intent(state: dict, snapshot: dict, targets: list[str] | None) -> dict:
     equity = state["cash"] + fsum(q * prices[k] for k, q in shares.items())
     orders = []
     if targets is not None and snapshot.get("complete", True) and not state.get("unresolved"):
+        liquidity = _liquidity(state, snapshot)
         selected = set(targets)
         if len(selected) != len(targets) or not selected <= members.keys():
             raise ValueError("Targets must be distinct snapshot members")
@@ -32,7 +40,6 @@ def intent(state: dict, snapshot: dict, targets: list[str] | None) -> dict:
             goal = floor(equity / len(targets) / price) if k in selected else 0
             delta = goal - shares.get(k, 0)
             if delta:
-                liquidity = members[k]["liquidity"] if k in members else state["liquidity"][k]
                 orders.append(_order(k, delta, price, liquidity))
     return dict(equity=equity, orders=orders)
 
@@ -107,18 +114,19 @@ def execute(state: dict, snapshot: dict, targets: list[str] | None, bars: dict, 
     cash = state["cash"]
     shares = state["shares"].copy()
     prices = state["prices"].copy()
-    liquidity = state["liquidity"].copy()
+    liquidity = _liquidity(state, snapshot)
     sectors = state["sectors"].copy()
     for m in snapshot["members"]:
         k = m["id"]
         prices.setdefault(k, m["price"])
-        liquidity[k], sectors[k] = m["liquidity"], m["sector"]
+        sectors[k] = m["sector"]
     pnl = defaultdict(float, {k: -q * prices[k] for k, q in shares.items()})
     orders, daily, actions = [], [], []
     issues = [] if snapshot.get("complete", True) and targets is not None else ["Missing roster or targets"]
     if not start:
         issues.append("No starting equity")
     unresolved = set(state.get("unresolved", []))
+    unknown_recovery = bool(unresolved)
     exposure = {k: shares[k] * prices[k] for k in unresolved}
     if unresolved:
         issues.append("Unresolved prior payout")
@@ -127,7 +135,8 @@ def execute(state: dict, snapshot: dict, targets: list[str] | None, bars: dict, 
         exit_open = day == snapshot["end"]
         tape = bars.get(day, {})
         if exit_open:
-            pending = [_order(k, -shares[k], prices[k], liquidity[k])
+            liquidity = snapshot.get("exit_liquidity", liquidity)
+            pending = [_order(k, -shares[k], prices[k], liquidity)
                        for k in sorted(shares.keys() - unresolved)]
         for k in list(shares):
             if k in unresolved:
@@ -147,6 +156,7 @@ def execute(state: dict, snapshot: dict, targets: list[str] | None, bars: dict, 
             if bar.get("terminal"):
                 payout = bar.get("recovery")
                 if payout is None:
+                    unknown_recovery = True
                     exposure[k] = shares[k] * prices[k]
                     issues.append(f"{day} {k}: unknown recovery")
                     if recovery is None:
@@ -168,6 +178,8 @@ def execute(state: dict, snapshot: dict, targets: list[str] | None, bars: dict, 
                 if fill["status"] == "terminal" and fill["side"] == "sell":
                     continue
                 orders.append(fill)
+                if fill["id"] not in liquidity:
+                    issues.append(f"{day} {fill['id']}: missing liquidity")
                 if fill["status"] == "missing":
                     issues.append(f"{day} {fill['id']}: missing auction")
                 if fill["deferred"]:
@@ -208,8 +220,9 @@ def execute(state: dict, snapshot: dict, targets: list[str] | None, bars: dict, 
             weights[sectors[k]] += value / equity
     if not isclose(start + fsum(pnl.values()), equity, abs_tol=1e-7):
         raise ArithmeticError("Monthly ledger does not reconcile")
-    carried = dict(cash=cash, shares=shares, unresolved=sorted(unresolved))
-    for name, data in (("prices", prices), ("liquidity", liquidity), ("sectors", sectors)):
+    carried = dict(cash=cash, shares=shares, unresolved=sorted(unresolved),
+                   liquidity={k: liquidity[k] for k in shares if k in liquidity})
+    for name, data in (("prices", prices), ("sectors", sectors)):
         carried[name] = {k: data[k] for k in shares}
     costs = fsum(o["cost"] for o in orders)
     fees = fsum(o["fee"] for o in orders)
@@ -218,10 +231,13 @@ def execute(state: dict, snapshot: dict, targets: list[str] | None, bars: dict, 
     shortfall = None if any(o["ideal"] is None for o in fills) else fsum(o["shortfall"] for o in fills)
     unfilled = fsum((o["requested"] - o["quantity"] - o["deferred"]) * o["reference"]
                     for o in orders)
+    gross = (equity - start + costs) / start if start else None
+    net = (equity - start) / start if start else None
     return dict(state=carried, orders=orders, actions=actions, daily=daily, complete=not issues, issues=issues,
+                unknown_recovery=unknown_recovery,
                 unresolved_weight=fsum(exposure.values()) / start if start else 0,
-                gross_return=(equity - start + costs) / start if start else None,
-                net_return=(equity - start) / start if start else None, costs=costs, traded=traded,
+                gross_return=gross, net_return=net, costs=costs, traded=traded,
+                cost_drag_bps=(gross - net) * 10_000 if start else None,
                 fees=fees, slippage=costs - fees, shortfall=shortfall,
                 unfilled=unfilled, turnover=traded / start if start else None,
                 cash_weight=cash / equity if equity else None,

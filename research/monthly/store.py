@@ -1,12 +1,14 @@
 """Content-addressed observation exports and append-only monthly trial receipts."""
 
 import re
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from uuid import uuid4
 
 from ..forecast.archive import decode
 from ..forecast.ledger import Ledger
-from ..journal import IntegrityError, canonical
+from ..journal import IntegrityError, canonical, utc
+from ..market_review import instant
+from ..studies import fingerprint
 
 
 class Desk:
@@ -20,11 +22,21 @@ class Desk:
 
         raw = data if isinstance(data, bytes) else canonical(data).encode()
         data = decode(raw)
-        Market(data)
+        market = Market(data)
+        if data["mode"] == "as_of":
+            now = self.ledger.clock()
+            if any(instant(r["retrieved_at"]) > now for group in ("bars", "listings") for r in data[group]):
+                raise ValueError("Cannot archive future receipts as observed data.")
         key = sha256(raw).hexdigest()
         stamp = str(uuid4())
         request = dict(action="monthly:import", mode=data["mode"], dataset_id=key,
                        through=max((b["session"] for b in data["bars"]), default=""))
+        if data["mode"] == "as_of":
+            session = request["through"]
+            if session and session == now.date().isoformat():
+                rows = market.bars(session, session, utc(now))[session]
+                request["daily_digest"] = fingerprint({i: r["digest"] for i, r in rows.items()})
+            request["simulated"] = self.simulated
         self.ledger.begin(stamp, request)
         try:
             self._save(key, raw)
@@ -119,6 +131,12 @@ class Desk:
 
         def check(entries, now):
             paper.check_window(dates, now)
+            if data["mode"] == "as_of" and not any(
+                e["action"] == "monthly:import" and e["dataset_id"] == dataset_id
+                and e["status"] == "completed" and e["request"].get("simulated") == self.simulated
+                and instant(e["finished_at"]) <= instant(dates["cutoff"]) for e in entries.values()
+            ):
+                raise ValueError("No local capture of this dataset before the cutoff.")
             for e in entries.values():
                 req = e["request"]
                 if e["action"] == "monthly:import" and (req["mode"] == "fictional") == (data["mode"] == "fictional"):
@@ -153,7 +171,11 @@ class Desk:
                 raise ValueError("Paper group already submitted.")
 
         def resolve():
-            result = paper.settle(self.data(dataset_id), registration, self.ledger.clock())
+            successor = next((e for e in self.history() if e["action"] == "register"
+                              and e["parent_id"] == registration["id"] and e["status"] == "completed"), None)
+            result = paper.settle(self.data(dataset_id), registration, self.ledger.clock(),
+                                  self.read(successor["id"]) if successor else None,
+                                  captures=self.ledger.records().values())
             if correction and all(result[k] == parent["result"][k] for k in ("months", "accounts")):
                 raise ValueError("A correction must change the observation.")
             return result
@@ -185,11 +207,34 @@ class Desk:
         if not entry["action"].startswith("monthly:") or entry["action"] == "monthly:import":
             raise LookupError(identity)
         if entry["status"] == "completed":
-            self.data(entry["dataset_id"])
-            if req.get("parent_id") and self.ledger.read(req["parent_id"])["digest"] != req["parent_digest"]:
-                raise IntegrityError
+            self._verify_sources(entry)
         return self._header(entry) | dict(digest=entry["digest"], result=entry.get("result", {}),
                                           rules=req.get("rules"))
+
+    def _verify_sources(self, entry):
+        pending, checked = [entry], set()
+        entries = self.ledger.records()
+        while pending:
+            current = pending.pop()
+            key = current["dataset_id"]
+            if key not in checked:
+                path = self.root / f"{key}.json"
+                try:
+                    if not re.fullmatch("[0-9a-f]{64}", key) or path.is_symlink():
+                        raise IntegrityError
+                    with path.open("rb") as file:
+                        if file_digest(file, "sha256").hexdigest() != key:
+                            raise IntegrityError
+                except OSError as exc:
+                    raise IntegrityError from exc
+                checked.add(key)
+            req = current["request"]
+            for field, digest in (("parent_id", "parent_digest"), ("candidate", "candidate_digest")):
+                if req.get(field):
+                    source = entries.get(req[field])
+                    if not source or source["status"] != "completed" or source["digest"] != req.get(digest):
+                        raise IntegrityError
+                    pending.append(source)
 
     def _rejected(self, request):
         key = str(uuid4())

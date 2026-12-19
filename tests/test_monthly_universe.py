@@ -69,6 +69,31 @@ def test_bars_bound_both_dates_and_apply_corrections_only_after_receipt():
     assert market.bars(FIRST, FIRST)[FIRST]["A"]["close"] == 12
 
 
+@pytest.mark.parametrize("mode", ["as_of", "fictional", "reconstruction"])
+def test_execution_bars_freeze_each_session_at_1800_new_york(mode):
+    snap = window("2025-02-28")
+    original = bar("2025-03-03")
+    known = revised(original, "2025-03-03T23:00:00+00:00", close=12)
+    late = revised(known, "2025-03-04T21:00:00Z", close=99)
+    summer = bar("2025-03-10")
+    correction = revised(summer, "2025-03-10T22:00:01Z", split=4)
+    delayed = bar("2025-03-10", "B", retrieved_at="2025-03-10T22:00:01Z")
+    unpublished = bar("2025-03-10", "C", available_at="2025-03-10T22:00:01Z",
+                      retrieved_at="2025-03-11T01:00:00Z")
+    exit_bar = bar("2025-04-01", retrieved_at="2025-04-01T22:00:00Z")
+    market = Market(dataset(mode=mode, bars=[original, known, late, summer, correction, delayed,
+                                             unpublished, exit_bar, bar("2025-04-02")]))
+    marks = market.execution_bars(snap)
+    assert list(marks) == snap["days"]
+    assert marks["2025-03-03"] == {"A": known}
+    assert marks["2025-03-04"] == {}
+    assert marks["2025-03-10"] == ({"A": summer, "B": delayed} if mode == "reconstruction"
+                                   else {"A": summer})
+    assert marks["2025-04-01"] == {"A": exit_bar}
+    marks["2025-03-03"]["A"]["close"] = 0
+    assert market.execution_bars(snap)["2025-03-03"]["A"]["close"] == 12
+
+
 @pytest.mark.parametrize("invalid", [
     dict(version=True), dict(mode="live"), dict(reviewed=1), dict(use=False),
     dict(retain=False), dict(inactive_covered=1), dict(locator=" "), dict(source=None),
@@ -100,6 +125,51 @@ HISTORY = list(sessions(date(2023, 12, 29), date(2024, 12, 31)))
 
 def history(security="A", **values):
     return [bar(s, security, **values) for s in HISTORY]
+
+
+def test_exit_liquidity_uses_last_60_sessions_and_only_visible_evidence():
+    late = "2024-12-31T23:00:01Z"
+    links = [listing("A", common=False), listing("B"), listing("C", FIRST),
+             listing("D", retrieved_at=late), listing("E"), listing("F")]
+    rows = [bar(s, close=4, volume=i) for i, s in enumerate(HISTORY[-61:])]
+    known = revised(rows[30], "2024-12-31T23:00:00+00:00", volume=90)
+    rows.extend([known, revised(known, late, volume=1), bar(FIRST)])
+    rows.extend(bar(s, k) for s in HISTORY[-60:] for k in ("C", "D", "INDEX", "NO_LINK"))
+    rows.extend(bar(s, k) for s in HISTORY[-59:] for k in ("B", "E", "F"))
+    rows.extend([bar(HISTORY[-60], "E", retrieved_at=late), bar(HISTORY[-60], "F", halted=True)])
+    market = Market(dataset(mode="as_of", listings=links, bars=rows))
+    # Volumes 1..60, with 30 replaced by 90: the middle pair is 31 and 32.
+    assert market.liquidity(CUT) == {"A": 126.0}
+    with pytest.raises(ValueError):
+        market.liquidity("2024-12-30")
+
+
+def test_liquidity_needs_only_60_supported_sessions():
+    dates = sessions(date(2013, 1, 2), date(2013, 3, 28))
+    market = Market(dataset(listings=[listing(session="2013-01-02")], bars=[bar(s) for s in dates]))
+    assert market.liquidity("2013-03-28") == {"A": 1000.}
+
+
+def test_exit_liquidity_rejects_nonfinite_dollar_volume():
+    rows = [bar(s, close=1e308) for s in HISTORY[-60:]]
+    with pytest.raises(ValueError):
+        Market(dataset(listings=[listing()], bars=rows)).liquidity(CUT)
+
+
+def test_snapshot_binds_current_liquidity_even_for_departing_holdings():
+    links = [listing(k) for k in "ABCDE"] + [listing("C", CUT, listed=False)]
+    rows = (history() + history("B", volume=80) + history("C", volume=0) +
+            history("D", close=4) + [bar(s, "E") for s in HISTORY[-60:]])
+    market = Market(dataset(listings=links, bars=rows))
+    snap = market.snapshot(CUT, 1)
+    assert [m["id"] for m in snap["members"]] == ["A"]
+    assert snap["liquidity_by_id"] == market.liquidity(CUT) == {
+        "A": 1000., "B": 800., "C": 0., "D": 400., "E": 1000.}
+    late = "2025-01-01T00:00:00Z"
+    links.extend([listing("F", FIRST), listing("G", available_at=late, retrieved_at=late)])
+    rows.extend(bar(s, k) for s in HISTORY[-60:] for k in "FG")
+    rows.append(revised(bar(CUT, "C", volume=0), late, halted=True))
+    assert Market(dataset(listings=links, bars=rows)).snapshot(CUT, 1) == snap
 
 
 def test_snapshot_compounds_through_november_then_measures_december_separately():

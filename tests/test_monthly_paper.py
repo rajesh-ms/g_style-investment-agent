@@ -93,3 +93,84 @@ def test_fitted_candidates_require_a_real_passing_evaluation(rehearsal):
     _, desk, _, key = rehearsal
     with pytest.raises((ValueError, LookupError)):
         desk.register(key, "2022-01-31", candidate="tree_2_50", size=4, top=2)
+
+
+def test_as_of_cannot_import_tomorrows_receipts(rehearsal):
+    _, desk, data, _ = rehearsal
+    with pytest.raises(ValueError, match="future"):
+        desk.ingest(dict(data, mode="as_of"))
+
+
+def test_exit_calendar_date_alone_is_not_evidence_of_opening(rehearsal):
+    now, desk, data, key = rehearsal
+    registration = desk.register(key, "2022-01-31", size=4, top=2)
+    now[0] = datetime.fromisoformat("2022-03-01T14:29:59Z")
+    before_exit = desk.ingest(through(data, "2022-02-28"))
+    with pytest.raises(ValueError, match="pending"):
+        desk.settle(registration["id"], before_exit)
+
+
+def test_settlement_cannot_replace_the_execution_already_carried_into_next_month(rehearsal):
+    now, desk, data, key = rehearsal
+    first = desk.register(key, "2022-01-31", size=4, top=2)
+    now[0] = datetime.fromisoformat("2022-02-28T23:00:00Z")
+    desk.register(desk.ingest(through(data, "2022-02-28")), "2022-02-28",
+                  previous=first["id"], size=4, top=2)
+    now[0] = datetime.fromisoformat("2022-03-01T23:00:00Z")
+    bar = next(r for r in data["bars"] if r["session"] == "2022-02-01" and r["id"] == "DEMO-0001")
+    bar["open"] = 999
+    del bar["digest"]
+    bar["digest"] = fingerprint(bar)
+    changed = desk.ingest(through(data, "2022-03-01"))
+    with pytest.raises(ValueError, match="carried"):
+        desk.settle(first["id"], changed)
+
+
+def test_second_paper_month_preserves_the_entire_risk_path_and_ancestor_sources(rehearsal):
+    from research.journal import IntegrityError
+
+    now, desk, data, key = rehearsal
+    first = desk.register(key, "2022-01-31", size=4, top=2)
+    now[0] = datetime.fromisoformat("2022-02-28T23:00:00Z")
+    second = desk.register(desk.ingest(through(data, "2022-02-28")), "2022-02-28",
+                           previous=first["id"], size=4, top=2)
+    now[0] = datetime.fromisoformat("2022-04-01T22:00:00Z")
+    result = desk.settle(second["id"], desk.ingest(through(data, "2022-04-01")))
+    account = result["result"]["accounts"]["momentum"]
+    assert len(account["periods"]) == 2
+    assert account["summary"]["total_return"] == pytest.approx(account["periods"][-1]["equity"] / 100000 - 1)
+    (desk.root / f"{key}.json").unlink()
+    with pytest.raises(IntegrityError):
+        desk.read(result["id"])
+
+
+def test_loss_of_parent_archive_prevents_replay_even_if_child_data_is_valid(rehearsal):
+    from research.journal import IntegrityError
+
+    now, desk, data, key = rehearsal
+    first = desk.register(key, "2022-01-31", size=4, top=2)
+    now[0] = datetime.fromisoformat("2022-03-01T23:00:00Z")
+    settled = desk.settle(first["id"], desk.ingest(through(data, "2022-03-01")))
+    (desk.root / f"{key}.json").unlink()
+    with pytest.raises(IntegrityError):
+        desk.read(settled["id"])
+
+
+def test_declared_dates_do_not_replace_a_contemporaneous_local_receipt(rehearsal):
+    now, desk, data, _ = rehearsal
+    now[0] = datetime.fromisoformat("2022-02-01T00:01:00Z")
+    key = desk.ingest(dict(through(data, "2022-01-31"), mode="as_of"))
+    with pytest.raises(ValueError, match="capture"):
+        desk.register(key, "2022-01-31")
+
+
+def test_backfilled_daily_prices_cannot_be_called_observed(rehearsal):
+    now, desk, data, _ = rehearsal
+    market = dict(data, mode="as_of")
+    key = desk.ingest(through(market, "2022-01-31"))
+    first = desk.register(key, "2022-01-31")
+    assert first["mode"] == "simulated"
+    now[0] = datetime.fromisoformat("2022-08-31T21:00:00Z")
+    retrospective = desk.ingest(through(market, "2022-03-01"))
+    with pytest.raises(ValueError, match="capture"):
+        desk.settle(first["id"], retrospective)

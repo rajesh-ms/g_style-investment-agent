@@ -35,7 +35,7 @@ type Period = {
   cut?: string; equity?: Value;
   daily?: { session?: string; equity?: Value }[];
   complete?: boolean; issues?: string[]; unresolved_weight?: Value;
-  gross_return?: Value; net_return?: Value; traded?: Value; costs?: Value; unfilled?: Value;
+  gross_return?: Value; net_return?: Value; cost_drag_bps?: Value; traded?: Value; costs?: Value; unfilled?: Value;
   cash_weight?: Value; turnover?: Value; index_return?: Value;
   orders?: { id?: string; session?: string; side?: string; quantity?: Value; price?: Value;
     fee?: Value; status?: string; estimated?: boolean }[];
@@ -209,7 +209,7 @@ function Ledger({ rows, model }: { rows: Record<string, Period>; model: string }
       "Traded", "Turnover", "Cash", "Equity", "Unresolved"]}>
       {Object.entries(rows).map(([name, p]) => <tr key={name} aria-current={name === model ? "true" : undefined}>
         <th scope="row">{name}</th><td>{signed(p.gross_return)}</td><td>{signed(p.net_return)}</td>
-        <td>{p.gross_return == null || p.net_return == null ? "—" : `${number((p.gross_return - p.net_return) * 10000)} bp`}</td>
+        <td>{p.cost_drag_bps == null ? "—" : `${number(p.cost_drag_bps)} bp`}</td>
         <td>{usd(p.costs)}</td><td>{usd(p.unfilled)}</td><td>{usd(p.traded)}</td>
         <td>{pct(p.turnover)}</td><td>{pct(p.cash_weight)}</td><td>{usd(p.equity)}</td>
         <td>{pct(p.unresolved_weight)}</td></tr>)}

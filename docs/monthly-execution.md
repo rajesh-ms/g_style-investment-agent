@@ -28,7 +28,13 @@ cash. An incomplete period is not a new starting point for a paper record.
 ## Auction assumptions
 
 - Cap each order at 0.1% of trailing median daily dollar volume at the
-  reference close. Adjust pending units for splits and the reference and buy
+  reference close. `liquidity_by_id` supplies the decision-time median even
+  for holdings that left the roster. Only final liquidation uses
+  `exit_liquidity`, measured at the last pre-exit close. If a supplied map
+  omits an ID, the trade is blocked and the period is incomplete. A reported
+  zero is a known zero cap. Neither case prevents a delisting payout.
+  Legacy snapshots without the relevant map use the previous lookup.
+- Adjust pending units for splits and the reference and buy
   limit for splits and dividends. A delay shifts the entry rebalance by
   `delay` sessions without resizing at future prices.
 - Credit actions on pre-auction holdings, split first, then cash per resulting
@@ -55,7 +61,9 @@ Cash uses modeled fill prices. The separate contribution calculation uses
 observed opening prices less fees and slippage, plus distributions, proceeds
 and changes in marked holdings. Contributions by ID must sum to the dollar
 change in equity. `costs` includes fees and slippage once. `gross_return`
-adds those costs back to net P&L on the same fills. `shortfall` compares
+adds those costs back to net P&L on the same fills. `cost_drag_bps` is
+`(gross_return - net_return) × 10,000`, or null without starting equity.
+`shortfall` compares
 filled units with their action-adjusted original auction, including delay
 and realized costs. It is null if a filled order lacks that benchmark.
 Do not subtract shortfall again.
@@ -70,7 +78,9 @@ A missing mark carries the last action-adjusted mark provisionally. An
 unknown terminal payout freezes the claim in `state.unresolved`; it cannot
 be traded. `recovery=0` or `recovery=1` runs a diagnostic at zero or the
 last adjusted mark. Both preserve the evidence gap and flag the assumption.
-An observed zero recovery is a resolved loss. No scenario supplies a label.
+`unknown_recovery` is true for missing payouts, including carried claims
+and assumed recoveries. An observed zero recovery is a resolved loss.
+No scenario supplies a label.
 
 ## Hand checks
 

@@ -72,9 +72,16 @@ It selects the highest revision published and received by the inclusive UTC
 bound. Omitting `through` requests the latest version; use an explicit bound
 for dated decisions.
 
+For account replay, `execution_bars(snapshot)` returns the same mapping from
+`first` through `end`, but freezes each session at **its own 18:00 New York
+time** (22:00 UTC in daylight time, 23:00 UTC in standard time). A later
+correction can inform a later decision without rewriting that day's mark.
+An absent bar stays absent, even if the export contains a later receipt.
+
 Only `reconstruction` permits a later retrieval of **revision 1** if it was
 published by the bound. The original receipt is still reported, never
-backdated. This exception also applies to historical marks, not to corrections.
+backdated. This applies to liquidity and execution bars too. Neither `as_of`
+nor `fictional` accepts late originals, and no mode accepts late corrections.
 Such data cannot establish forward evidence. A training rule that requires
 actual receipt by a decision may still withhold those labels.
 
@@ -101,6 +108,16 @@ The snapshot records mode, size, counts, members, exclusions with reasons,
 and an overall digest. `inputs` binds the selected listing and bar digests
 in chronological order within each group. Output `available_at` is the
 latest contributing receipt. Keep the dataset with its snapshot for replay.
+
+`liquidity(cut)` and `snapshot["liquidity_by_id"]` map permanent IDs to
+median daily dollar volume (USD) over the last 60 exchange sessions through
+that month-end. Use the latest revisions visible at the month-end cutoff.
+Include any ID with a visible, effective listing record and all 60 priced
+bars, even if it left the roster or failed the longer selection screen.
+Missing, halted or terminal bars omit the ID. A measured zero stays zero.
+For a departing holding, missing liquidity blocks sizing; never reuse an
+older cap. For liquidation at `end`, use `liquidity(snapshot["days"][-2])`,
+the month-end immediately before the exit auction.
 
 `outcome(snapshot, through)` keeps the original IDs. Buy one unit at the
 entry open **after** entry actions. Apply each subsequent split, then credit

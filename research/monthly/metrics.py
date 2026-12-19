@@ -8,6 +8,7 @@ from statistics import correlation, covariance, fmean, stdev, variance
 import numpy as np
 
 _EPS = 1e-15  # Subtraction of decimal returns can put an exact tie just over the gate.
+_INITIAL_EQUITY = 100_000
 
 
 def _number(value):
@@ -69,9 +70,9 @@ def _settled(periods):
                and p["net_return"] >= -1 for p in periods)
 
 
-def _path(periods):
+def _path(periods, starting_equity=_INITIAL_EQUITY):
     unavailable = dict(max_drawdown=None, recovery_days=None, annual=None)
-    peak = year_start = equity = 100_000
+    peak = year_start = equity = starting_equity
     annual = {}
     worst = 0.
     trough = recovery = None
@@ -131,9 +132,10 @@ def _concentration(periods):
     return dict(sector_concentration=sector, contributor_concentration=contributor)
 
 
-def summary(periods: list) -> dict:
+def summary(periods: list, *, starting_equity: float = _INITIAL_EQUITY) -> dict:
     consecutive = _consecutive(periods)
-    if not consecutive or not _settled(periods):
+    if (not consecutive or not _settled(periods)
+            or not _number(starting_equity) or starting_equity <= 0):
         return dict(total_return=None, cagr=None, volatility=None, sharpe=None,
                     beta=None, worst_month=None, max_drawdown=None, recovery_days=None,
                     annual=None, **_ranking_summary(periods if consecutive else []),
@@ -147,7 +149,7 @@ def summary(periods: list) -> dict:
         beta = covariance(net, index) / variance(index)
     return dict(total_return=growth - 1, cagr=growth ** (12 / len(net)) - 1,
                 volatility=vol, sharpe=fmean(net) * 12 / vol if vol else None,
-                beta=beta, worst_month=min(net), **_path(periods),
+                beta=beta, worst_month=min(net), **_path(periods, starting_equity),
                 **_ranking_summary(periods), **_concentration(periods))
 
 

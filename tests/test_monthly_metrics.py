@@ -89,6 +89,41 @@ def test_daily_trough_recovery_and_year_boundary_include_terminal_open():
     assert initial_loss["recovery_days"] is None
 
 
+def test_continuing_month_uses_registered_equity_for_first_year_and_peak():
+    from research.monthly.metrics import summary
+
+    period = dict(cut="2024-11-29", complete=True, net_return=0, daily=[
+        dict(session="2024-12-31", equity=108000),
+        dict(session="2025-01-02", equity=120000),
+    ])
+    result = summary([period], starting_equity=120000)
+    assert result["annual"] == pytest.approx({"2024": -.10, "2025": 1 / 9})
+    assert result["max_drawdown"] == pytest.approx(.10)
+    assert result["recovery_days"] == 2
+    assert result["total_return"] == 0
+    with pytest.raises(TypeError):
+        summary([period], 120000)
+
+
+def test_wipeout_counts_once_and_does_not_create_a_return_on_zero_capital():
+    from research.monthly.metrics import summary
+
+    period = dict(cut="2025-01-31", complete=True, net_return=-1,
+                  daily=[dict(session="2025-02-03", equity=0)])
+    loss = summary([period], starting_equity=80000)
+    assert loss["annual"] == {"2025": -1}
+    assert loss["max_drawdown"] == 1
+    assert loss["recovery_days"] is None
+
+    period.update(net_return=0, quality=dict(coverage=1))
+    for start in (0, -1, None, float("nan"), float("inf"), True):
+        result = summary([period], starting_equity=start)
+        assert result["annual"] is result["max_drawdown"] is result["recovery_days"] is None
+        assert result["total_return"] is result["cagr"] is None
+        assert result["coverage"] == 1
+        json.dumps(result, allow_nan=False)
+
+
 def test_summary_averages_monthly_quality_and_concentrates_by_permanent_id():
     from research.monthly.metrics import summary
 

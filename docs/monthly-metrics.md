@@ -21,8 +21,8 @@ cap for every member and weights the whole cohort, not just the selections.
 
 ## Account evidence
 
-`summary(periods)` expects one chronological row per consecutive decision
-month. Missing, repeated or reversed months prevent a multi-month result.
+`summary(periods, *, starting_equity=100000)` expects one chronological row
+per consecutive decision month. Missing, repeated or reversed months prevent a multi-month result.
 An incomplete account or missing net return withholds account statistics.
 Ranking evidence remains separate: each field needs all months, including
 each decile separately. Coverage is the mean monthly fraction. `mean_rho`,
@@ -35,8 +35,14 @@ and fraction strictly above zero.
   12 times the monthly mean divided by annual volatility; zero volatility
   makes Sharpe undefined. Beta uses paired monthly covariance divided by
   index variance, requiring a complete, varying index series.
-- Start equity at $100,000. `max_drawdown` is the largest positive loss
-  from a running peak. `recovery_days` counts calendar days from its first
+- Historical contests start at $100,000. For a continuing paper month, pass
+  the account's registered equity before the first session as `starting_equity`.
+  It sets the initial peak and the first calendar year's return basis. A fall
+  to zero counts as a 100% drawdown. If the period **starts** at zero or
+  lacks a valid positive basis, account statistics are null; ranking evidence
+  remains available.
+- `max_drawdown` is the largest positive loss from a running peak.
+  `recovery_days` counts calendar days from its first
   trough until equity first regains the peak; null if unrecovered or no loss.
   `annual` maps each observed calendar year to its last equity divided by
   the previous year's last equity, minus one. Include partial years and

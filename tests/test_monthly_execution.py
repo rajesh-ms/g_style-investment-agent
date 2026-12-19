@@ -52,6 +52,7 @@ def test_control_reconciles_fills_to_ideal_auction_and_stops_before_exit():
     assert account["gross_return"] == pytest.approx(1 / 1030)
     assert account["net_return"] == pytest.approx(-1.505 / 1030)
     assert account["costs"] == pytest.approx(2.505)
+    assert account["cost_drag_bps"] == pytest.approx(24.32038835)
     assert account["traded"] == pytest.approx(1010.505)
     assert account["turnover"] == pytest.approx(1010.505 / 1030)
     assert account["cash_weight"] == pytest.approx(17.495 / 1028.495)
@@ -159,6 +160,7 @@ def test_exit_pays_once_or_keeps_a_frozen_claim_distinct_from_bounds(payout, bou
     assert account["state"]["cash"] == cash
     assert account["state"]["shares"] == held
     assert account["complete"] is (payout is not None)
+    assert account["unknown_recovery"] is (payout is None)
     assert account["unresolved_weight"] == pytest.approx(100 / 105 if payout is None else 0)
     assert account["equity"] == (105 if held else cash)
     assert account["contributions"]["A"] == account["equity"] - 105
@@ -166,6 +168,8 @@ def test_exit_pays_once_or_keeps_a_frozen_claim_distinct_from_bounds(payout, bou
     if held:
         assert "A" in account["state"]["unresolved"]
         assert not execution.intent(account["state"], snapshot(), [])["orders"]
+        carried = execution.execute(account["state"], snapshot(), [], quotes())
+        assert carried["unknown_recovery"] is True
 
 
 @pytest.mark.parametrize("volume,remaining", [(100, 0), (7, 3), (0, 10)])
@@ -280,6 +284,7 @@ def test_zero_payout_can_wipe_out_the_account_without_inventing_weights():
     assert account["cash_weight"] is None
     after = execution.execute(account["state"], snapshot(), ["B"], quotes())
     assert not after["complete"] and after["net_return"] is None
+    assert after["cost_drag_bps"] is None
     json.dumps([account, after], allow_nan=False)
 
 
@@ -315,3 +320,52 @@ def test_json_carry_crosses_the_shared_auction_once_and_preserves_a_departing_na
     assert second["state"]["cash"] == 124 and second["net_return"] == pytest.approx(-1 / 125)
     assert second["actions"] == [dict(session=END, id="A", split=2, dividend=20,
                                       terminal=None, proceeds=None)]
+
+
+def test_departure_uses_current_liquidity_for_registration_sale_and_carry():
+    state = execution.initial(5)
+    state.update(shares={"A": 10}, prices={"A": 10}, liquidity={"A": 2_000_000}, sectors={"A": "Tools"})
+    snap = dict(snapshot(), members=snapshot()["members"][1:], liquidity_by_id={"A": 25_000})
+    assert execution.intent(state, snap, [])["orders"][0]["quantity"] == 2
+    account = execution.execute(state, snap, [], quotes())
+    assert account["complete"] and account["orders"][0]["quantity"] == 2
+    assert account["state"]["shares"] == {"A": 8}
+    assert account["state"]["liquidity"] == {"A": 25_000}
+    assert state["liquidity"] == {"A": 2_000_000}
+
+
+def test_final_sale_uses_fallen_exit_liquidity_without_changing_entry_intent():
+    state = execution.initial(105)
+    snap = dict(snapshot(), liquidity_by_id={"A": 2_000_000})
+    plan = execution.intent(state, snap, ["A"])
+    snap["exit_liquidity"] = {"A": 35_000}
+    assert execution.intent(state, snap, ["A"]) == plan
+    account = execution.execute(state, snap, ["A"], quotes(), liquidate=True)
+    assert [(o["session"], o["quantity"]) for o in account["orders"]] == [(FIRST, 10), (END, 3)]
+    assert not account["complete"] and account["state"]["shares"] == {"A": 7}
+    assert account["state"]["liquidity"] == {"A": 35_000}
+    assert account["unresolved_weight"] == pytest.approx(70 / 105)
+
+
+@pytest.mark.parametrize("liquidate", [False, True])
+def test_missing_current_liquidity_blocks_sale_but_not_known_delisting(liquidate):
+    state = execution.initial(5)
+    state.update(shares={"A": 10}, prices={"A": 10}, liquidity={"A": 2_000_000}, sectors={"A": "Tools"})
+    snap, bars = snapshot(), quotes()
+    if liquidate:
+        snap["exit_liquidity"] = {}
+    else:
+        snap.update(members=snap["members"][1:], liquidity_by_id={})
+    targets = ["A"] if liquidate else []
+    blocked = execution.execute(state, snap, targets, bars, liquidate=liquidate)
+    assert not blocked["complete"] and any("liquidity" in issue for issue in blocked["issues"])
+    assert blocked["unknown_recovery"] is False
+    assert blocked["state"]["shares"] == {"A": 10}
+    assert not blocked["state"]["liquidity"].get("A")
+    assert blocked["traded"] == blocked["costs"] == 0
+    assert blocked["unfilled"] == 100
+
+    bars[END if liquidate else FIRST]["A"] = dict(terminal="delist", recovery=7)
+    paid = execution.execute(state, snap, targets, bars, liquidate=liquidate)
+    assert paid["complete"] and paid["state"]["cash"] == 75
+    assert not paid["orders"] and not paid["state"]["shares"]

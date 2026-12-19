@@ -78,6 +78,7 @@ Select **Archived filings**. Ask at `2025-05-03 04:59:59` UTC, then at `05:00:00
 | [Backtest](docs/backtest.md) | Freeze the date partitions, compare training variants and lock a rule for one holdout. Use a fresh practice journal for another exercise. |
 | [Learning](docs/learning.md) | Open a saved comparison, compare four protocols and inspect failures, paired changes and separate outcome cohorts. |
 | [Forecast Lab](docs/forecast.md) | Compare next-quarter prices, see missed declines, check uncertainty, inspect sources and challenge a forecast without changing its price. |
+| [Monthly selection](docs/monthly.md) | Compare momentum, ridge and trees against an equal-weight account. Inspect a saved paper study, fees, exclusions and sensitivity to execution costs. |
 
 The [price importer](docs/market.md) accepts reviewed local exports. A historical reconstruction without original publication timestamps is for private inspection only. Examples exercise the calculation path with explicit fictional timestamps. They are not market-performance claims. No live or scheduled feed runs.
 
@@ -110,6 +111,7 @@ in the project environment. Review the reported counts and any skips.
 | [Archived filing plan](docs/superpowers/plans/2026-12-18-filing-research.md) | Review evidence, cutoff and historical replay checks. |
 | [M03–M11 design](docs/superpowers/specs/2026-12-18-research-workflows-design.md) · [Plan](docs/superpowers/plans/2026-12-18-research-workflows.md) | Inspect the approved scope, interfaces and tests. |
 | [M12–M17 Forecast Lab](docs/forecast.md) · [Acceptance](docs/forecast-verification.md) | Reproduce the quarterly comparison and check which inputs and results were verified. |
+| [M19–M23 monthly selection](docs/superpowers/specs/2026-12-19-monthly-selection-design.md) · [Operator guide](docs/monthly.md) | Rehearse a 500-name contest, inspect the locked comparison and register paper controls separately. |
 | [Architecture](docs/superpowers/specs/2026-12-18-investment-research-design.md) | Understand how data, analysts, portfolio rules and verification interact. |
 | [Delivery roadmap](docs/roadmap.md) | See what each milestone demonstrates and what blocks it. |
 | [Release approval](docs/adr/0001-owner-approved-improvements.md) | Check which decisions belong to the owner. |

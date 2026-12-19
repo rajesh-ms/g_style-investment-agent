@@ -1,6 +1,6 @@
 """Receipt-bounded monthly decisions and separately observed gross outcomes."""
 
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from functools import lru_cache
 from itertools import pairwise
 from math import isfinite, prod
@@ -26,15 +26,23 @@ def _month(d: date, offset: int) -> date:
     return date(d.year + years, month + 1, 1)
 
 
-def window(cut: str) -> dict:
+def _cutoff(d):
+    return datetime.combine(d, time(18), _ny).astimezone(UTC)
+
+
+def _month_end(cut):
     d = day(cut)
-    first, after = _month(d, 1), _month(d, 2)
-    if cut != next(reversed(sessions(d.replace(day=1), first - timedelta(days=1)))):
+    if cut != next(reversed(sessions(d.replace(day=1), _month(d, 1) - timedelta(days=1)))):
         raise ValueError("Expected the final session of the month")
+    return d
+
+
+def window(cut: str) -> dict:
+    d = _month_end(cut)
+    first, after = _month(d, 1), _month(d, 2)
     days = list(sessions(first, after + timedelta(days=6)))
     end = next(s for s in days if s >= after.isoformat())
-    cutoff = datetime.combine(d, time(18), _ny)
-    return dict(cut=cut, cutoff=utc(cutoff), first=days[0], end=end, days=days[:days.index(end) + 1])
+    return dict(cut=cut, cutoff=utc(_cutoff(d)), first=days[0], end=end, days=days[:days.index(end) + 1])
 
 
 def _text(value):
@@ -99,15 +107,14 @@ def _exclude(links, anchor):
         return "issuer_change"
 
 
-def _features(listing, rows, boundary):
+def _features(listing, rows, boundary, liquidity):
     factors = [b.get("split", 1) * (b["close"] + b.get("dividend", 0)) / a["close"]
                for a, b in pairwise(rows)]
     return dict(id=listing["id"], issuer=listing["issuer"], symbol=listing["symbol"],
                 sector=listing["sector"], market_cap=listing.get("market_cap"),
                 price=rows[-1]["close"],
                 momentum=prod(factors[:boundary]) - 1, recent=prod(factors[boundary:]) - 1,
-                volatility=stdev(factors[-60:]),
-                liquidity=median(r["close"] * r["volume"] for r in rows[-60:]))
+                volatility=stdev(factors[-60:]), liquidity=liquidity)
 
 
 def _evidence(rows):
@@ -117,6 +124,15 @@ def _evidence(rows):
 
 def _priced(row):
     return row and not row.get("terminal") and not row.get("halted")
+
+
+def _liquidity(rows):
+    if not all(map(_priced, rows)):
+        return None
+    value = median(r["close"] * r["volume"] for r in rows)
+    if not isfinite(value):
+        raise ValueError("Nonfinite liquidity")
+    return value
 
 
 def _gross(rows):
@@ -180,13 +196,45 @@ class Market:
             row = self._previous.get(row["digest"])
         return row
 
+    def _session_bars(self, session, cutoff):
+        return {key: row.copy() for key, latest in self._bars.get(session, {}).items()
+                if (row := self._visible(latest, cutoff))}
+
     def bars(self, first: str, end: str, through: str | None = None) -> dict:
         cutoff = None if through is None else _instant(through)
-        return {
-            s: {key: row.copy() for key, latest in self._bars.get(s, {}).items()
-                if (row := self._visible(latest, cutoff))}
-            for s in sessions(day(first), day(end))
-        }
+        return {s: self._session_bars(s, cutoff) for s in sessions(day(first), day(end))}
+
+    def execution_bars(self, snapshot: dict) -> dict:
+        return {s: self._session_bars(s, _cutoff(day(s))) for s in snapshot["days"]}
+
+    def _links(self, cut, cutoff, anchor):
+        for key, changes in sorted(self._listings.items()):
+            links = []
+            for s, change in sorted(changes.items()):
+                if s <= cut and (link := self._visible(change, cutoff)):
+                    if s <= anchor:
+                        links.clear()
+                    links.append(link)
+            if links:
+                yield key, links
+
+    def _history(self, key, dates, cutoff):
+        return [self._visible(self._bars.get(s, {}).get(key), cutoff) for s in dates]
+
+    def liquidity(self, cut: str) -> dict[str, float]:
+        d = _month_end(cut)
+        cutoff = _cutoff(d)
+        dates = []
+        while len(dates) < 60:
+            if close(d):
+                dates.append(d.isoformat())
+            d -= timedelta(days=1)
+        result = {}
+        for key, _ in self._links(cut, cutoff, cut):
+            rows = self._history(key, dates, cutoff)
+            if (value := _liquidity(rows)) is not None:
+                result[key] = value
+        return result
 
     def snapshot(self, cut: str, size: int = 500) -> dict:
         if type(size) is not int or not 1 <= size <= 500:
@@ -203,21 +251,15 @@ class Market:
         if all(map(_priced, index)):
             regime = "positive" if index[1]["close"] > index[0]["close"] else "nonpositive"
             result["index_evidence"] = _evidence(index)
-        eligible, excluded = [], []
-        for key, changes in sorted(self._listings.items()):
-            links = []
-            for s, change in sorted(changes.items()):
-                if s <= cut and (link := self._visible(change, cutoff)):
-                    if s <= anchor:
-                        links.clear()
-                    links.append(link)
-            if not links:
-                continue
+        eligible, excluded, liquidity = [], [], {}
+        for key, links in self._links(cut, cutoff, anchor):
             reason = _exclude(links, anchor)
-            rows = []
+            rows = self._history(key, dates[-60:] if reason else dates, cutoff)
+            value = _liquidity(rows[-60:])
+            if value is not None:
+                liquidity[key] = value
             if not reason:
-                rows = [self._visible(self._bars.get(s, {}).get(key), cutoff) for s in dates]
-                if not all(map(_priced, rows)):
+                if value is None or not all(map(_priced, rows[:-60])):
                     reason = "incomplete_history"
                 elif rows[-1]["close"] < 5:
                     reason = "below_price"
@@ -225,7 +267,7 @@ class Market:
             if reason:
                 excluded.append(dict(id=key, reason=reason, **evidence))
             else:
-                eligible.append(_features(links[-1], rows, boundary) | evidence)
+                eligible.append(_features(links[-1], rows, boundary, value) | evidence)
         members, issuers = [], set()
         for row in sorted(eligible, key=lambda r: (-r["liquidity"], r["id"])):
             if row["issuer"] in issuers or len(members) == size:
@@ -234,7 +276,8 @@ class Market:
             else:
                 members.append(row)
             issuers.add(row["issuer"])
-        result.update(members=members, excluded=excluded, complete=self._covered and len(members) == size,
+        result.update(members=members, excluded=excluded, liquidity_by_id=liquidity,
+                      complete=self._covered and len(members) == size,
                       counts=dict(members=len(members), excluded=len(excluded)),
                       inactive_covered=self._covered, regime=regime, mode=self._mode, size=size)
         result["digest"] = fingerprint(result)

@@ -9,7 +9,7 @@ const record = {
 const saved = `${desk}&record=${record.id}`;
 const cut = "2025-01-31";
 const period = {
-  cut, gross_return: .01, net_return: .0098, equity: 100980, costs: 20, cash_weight: .02,
+  cut, gross_return: .01, net_return: .0098, cost_drag_bps: 2, equity: 100980, costs: 20, cash_weight: .02,
   traded: 30000, unfilled: 180, daily: [
     { session: "2025-02-03", equity: 100100 }, { session: "2025-02-04", equity: 99880 },
     { session: "2025-02-05", equity: 100980 },
@@ -50,6 +50,16 @@ test("an empty monthly journal explains how to save a fictional rehearsal locall
   await expect(page.getByRole("link", { name: "Monthly selection" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByText("python -m research.monthly demo")).toBeVisible();
   await expect(page.getByRole("main")).toContainText(/fictional/i);
+});
+
+test("a missing recorded cost drag stays unavailable on older accounts", async ({ page }) => {
+  const legacy = { ...period, cost_drag_bps: undefined };
+  await page.route(`${endpoint}/${record.id}`, route => route.fulfill({ json: {
+    ...record, result: { months, accounts: { momentum: { periods: [legacy] } } },
+  } }));
+  await page.goto(saved);
+  const row = page.getByRole("table", { name: "Monthly accounts" }).getByRole("row").nth(1);
+  await expect(row.getByRole("cell").nth(2)).toHaveText("—");
 });
 
 test("registration shows frozen intent without claiming fills or a settled result", async ({ page }) => {

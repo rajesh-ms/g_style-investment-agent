@@ -5,13 +5,17 @@ from zoneinfo import ZoneInfo
 
 from ..market_calendar import day
 from ..market_review import instant
+from ..studies import fingerprint
 from . import execution, metrics, study
 from .universe import Market
 
 
+def _opening(session):
+    return datetime.combine(day(session), time(9, 30), ZoneInfo("America/New_York"))
+
+
 def check_window(dates, now):
-    opening = datetime.combine(day(dates["first"]), time(9, 30), ZoneInfo("America/New_York"))
-    if not instant(dates["cutoff"]) <= now < opening:
+    if not instant(dates["cutoff"]) <= now < _opening(dates["first"]):
         raise ValueError("Outside the paper registration window.")
 
 
@@ -22,22 +26,27 @@ def _carry(previous, market, dates, policy):
         raise ValueError("Require consecutive months under the same policy.")
     if market.snapshot(month["cut"], policy["size"])["digest"] != month["digest"]:
         raise ValueError("Previous decision inputs changed.")
-    bars = market.bars(month["first"], month["days"][-2], dates["cutoff"])
-    states = {}
+    bars = market.execution_bars(month)
+    states, history = {}, {}
     for name, state in prior["states"].items():
         path = execution.execute(state, month, month["targets"][name], bars)
         if not path["complete"]:
             raise ValueError("Unreconciled account. Start a separate study.")
         states[name] = path["state"]
-    return states
+        path.update(cut=month["cut"], regime=month["regime"], index_return=None)
+        history[name] = [*prior.get("history", {}).get(name, []), path]
+    return states, history, _execution_digest(month, bars)
+
+
+def _execution_digest(month, bars):
+    # The exit auction is not known when the successor must freeze its intent.
+    return fingerprint({s: {key: row["digest"] for key, row in bars[s].items()} for s in month["days"][:-1]})
 
 
 def freeze(data, dates, size, top, previous, candidate):
-    if (data["mode"] == "reconstruction" or not data["inactive_covered"]
-            or data["mode"] == "as_of" and (size, top) != (500, 50)):
+    if data["mode"] == "reconstruction" or not data["inactive_covered"]:
         raise ValueError("Paper registration needs reviewed dated evidence and inactive coverage.")
-    if type(size) is not int or type(top) is not int or not 1 <= top < size <= 500:
-        raise ValueError("Choose valid portfolio sizes.")
+    study.check_sizes(size, top, data["mode"])
     if any(r["session"] > dates["cut"] or instant(r["retrieved_at"]) > instant(dates["cutoff"])
            for r in data["bars"] + data["listings"]):
         raise ValueError("Use only observations available by the decision cutoff.")
@@ -58,15 +67,35 @@ def freeze(data, dates, size, top, previous, candidate):
     month = study.selection(snapshot, history, names, top)
     if snapshot["complete"] and any(not v for v in month["targets"].values()):
         raise ValueError("Missing training evidence for the registered model.")
-    states = (_carry(previous, market, dates, policy) if previous
-              else {n: execution.initial() for n in month["targets"]})
+    if previous:
+        states, paths, carried = _carry(previous, market, dates, policy)
+    else:
+        states, paths, carried = {n: execution.initial() for n in month["targets"]}, {}, None
     intents = {n: execution.intent(states[n], month, targets) for n, targets in month["targets"].items()}
     return dict(source=study.source(data), policy=policy, months=[month],
-                accounts={}, intents=intents, states=states, complete=False,
+                accounts={}, intents=intents, states=states, complete=False, history=paths,
+                carried_digest=carried,
                 decision=dict(verdict="pending", reason="Awaiting the complete paper observation period."))
 
 
-def settle(data, registration, now):
+def _check_captures(bars, captures, simulated):
+    witnessed = set()
+    for entry in captures:
+        request = entry["request"]
+        if (entry["action"] != "monthly:import" or entry["status"] != "completed"
+                or request.get("simulated") != simulated or not request.get("daily_digest")):
+            continue
+        session = request["through"]
+        cutoff = datetime.combine(day(session), time(18), ZoneInfo("America/New_York"))
+        if instant(entry["finished_at"]) <= cutoff:
+            witnessed.add((session, request["daily_digest"]))
+    for date, rows in bars.items():
+        digest = fingerprint({key: r["digest"] for key, r in rows.items()})
+        if (date, digest) not in witnessed:
+            raise ValueError("Missing contemporaneous local capture of execution evidence.")
+
+
+def settle(data, registration, now, successor=None, *, captures=()):
     prior = registration["result"]
     month, = prior["months"]
     policy = prior["policy"]
@@ -77,17 +106,23 @@ def settle(data, registration, now):
     market = Market(data)
     if market.snapshot(month["cut"], policy["size"])["digest"] != month["digest"]:
         raise ValueError("Settlement does not match the decision snapshot.")
-    if now.date().isoformat() < month["end"]:
+    if now < _opening(month["end"]):
         raise ValueError("The exit auction is pending.")
     outcome = market.outcome(month)
-    bars = market.bars(month["first"], month["end"])
+    bars = market.execution_bars(month)
+    if data["mode"] == "as_of":
+        _check_captures(bars, captures, registration["mode"] == "simulated")
+    if successor and successor["result"]["carried_digest"] != _execution_digest(month, bars):
+        raise ValueError("The submitted execution differs from the carried paper account.")
     accounts = {}
     for name, state in prior["states"].items():
         if execution.intent(state, month, month["targets"][name]) != prior["intents"][name]:
             raise ValueError("The registered orders changed.")
         period = study.period(state, month, name, bars, outcome, policy["top"])
-        accounts[name] = dict(periods=[period], summary=metrics.summary([period]))
-    complete = all(a["periods"][0]["complete"] for a in accounts.values())
+        periods = [*prior["history"].get(name, []), period]
+        accounts[name] = dict(periods=periods, summary=metrics.summary(periods),
+                              latest=metrics.summary([period], starting_equity=prior["intents"][name]["equity"]))
+    complete = all(a["periods"][-1]["complete"] for a in accounts.values())
     return dict(source=study.source(data), policy=policy, months=[dict(month, outcome=outcome)],
                 accounts=accounts, complete=complete, intents=prior["intents"],
                 decision=dict(verdict="observed" if complete else "incomplete",

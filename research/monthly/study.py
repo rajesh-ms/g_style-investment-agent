@@ -2,6 +2,7 @@
 
 from statistics import fmean
 
+from ..market_review import instant
 from . import execution, metrics, ranking
 from .universe import Market, window
 
@@ -10,6 +11,12 @@ def rules():
     return dict(version=1, models=ranking.settings(), cash=100000, fee=1, slippage_bps=5,
                 participation=.001, limit=1.01, shuffles=[11, 29, 47], blocks=[3, 6, 12],
                 resamples=10000, min_gain=.0005, extra_drawdown=.05, recovery_bounds=[0., 1.])
+
+
+def check_sizes(size, top, mode):
+    if (type(size) is not int or type(top) is not int or not 1 <= top < size <= 500
+            or mode == "as_of" and (size, top) != (500, 50)):
+        raise ValueError("Choose valid portfolio sizes; as-of research requires 50 of 500.")
 
 
 def validate(policy, mode):
@@ -26,9 +33,7 @@ def validate(policy, mode):
     if start < 2 or dev - start < 2 or lock - dev < 2:
         raise ValueError("Allow at least two months for each development stage.")
     size, top = policy.get("size", 500), policy.get("top", 50)
-    if (type(size) is not int or type(top) is not int or not 1 <= top < size <= 500
-            or mode == "as_of" and (size, top) != (500, 50)):
-        raise ValueError("Use the full universe for as-of evaluation.")
+    check_sizes(size, top, mode)
     if mode == "as_of" and policy["locked"] <= "2026-12-19":
         raise ValueError("Previously inspected dates are development evidence only.")
     return dict(policy, size=size, top=top)
@@ -39,12 +44,14 @@ def source(data):
 
 
 def selection(snapshot, history, names, top, shuffle=None):
+    history = [(s, o) for s, o in history if s["complete"] and o["complete"]
+               and o["available_at"] and instant(o["available_at"]) <= instant(snapshot["cutoff"])]
     ranks = ranking.rank(snapshot, history, names, shuffle=shuffle)
     targets = {name: [r["id"] for r in order[:top]] if len(order) >= top else None
                for name, order in ranks.items()}
     targets["equal_weight"] = [r["id"] for r in snapshot["members"]] if snapshot["complete"] else None
     return dict(snapshot, rankings=ranks, targets=targets,
-                training=[s["cut"] for s, o in history if s["complete"] and o["complete"]])
+                training=[s["cut"] for s, _ in history])
 
 
 def _decisions(market, policy, start, stops, names, *, shuffle=None):
@@ -78,10 +85,12 @@ def _accounts(market, months, top, through, names=None, **terms):
         outcome = market.outcome(m, through)
         m["outcome"] = outcome
         m["ideal_equal_return"] = fmean(outcome["returns"].values()) if outcome["complete"] else None
-        bars = market.bars(m["first"], m["end"], through)
+        bars = market.execution_bars(m)
+        final = m is months[-1]
+        instructions = dict(m, exit_liquidity=market.liquidity(m["days"][-2])) if final else m
         for name, periods in accounts.items():
             state = periods[-1]["state"] if periods else execution.initial()
-            periods.append(period(state, m, name, bars, outcome, top, liquidate=m is months[-1], **terms))
+            periods.append(period(state, instructions, name, bars, outcome, top, liquidate=final, **terms))
     return {n: dict(periods=ps, summary=metrics.summary(ps)) for n, ps in accounts.items()}
 
 
@@ -193,7 +202,7 @@ def evaluate(data, development):
     periods = [accounts[n]["periods"] for n in compared]
     decision = metrics.judge(*periods, stresses)
     bounds = []
-    if any("unknown recovery" in issue for ps in periods for p in ps for issue in p["issues"]):
+    if any(p["unknown_recovery"] for ps in periods for p in ps):
         bounds = _bounds(market, months, policy["top"], compared, stresses)
         if bounds[0]["verdict"] != bounds[1]["verdict"]:
             decision.update(verdict="invalid", reason="The result depends on unknown recovery.")

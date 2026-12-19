@@ -39,3 +39,13 @@ def amend_manifest(manifest):
         change(data)
         manifest.write_text(json.dumps(data))
     return edit
+
+
+@pytest.fixture
+def imported(manifest, archive):
+    from research.filings import FilingArchive, import_set
+
+    def load():
+        import_set(manifest, archive)
+        return FilingArchive(archive)
+    return load

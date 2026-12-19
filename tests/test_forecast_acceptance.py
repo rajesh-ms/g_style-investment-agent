@@ -2,6 +2,7 @@
 
 import json
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,67 @@ def test_changed_oracle_is_not_a_match():
     assert reconcile([actual],expected,{})["matched"] == 1
 
 
+@pytest.mark.parametrize("field", ["price", "actual", "flat", "technical", "sec", "combined"])
+@pytest.mark.parametrize("inside,boundary", [(100.004999, 100.005), (99.995001, 99.995)])
+def test_price_parity_strictly_excludes_half_a_cent(field, inside, boundary):
+    from research.forecast.acceptance import reconcile
+
+    expected = {("AAA", "2026-06-18"): dict(price=100, actual=100, forecast=[100] * 4)}
+    case = dict(symbol="AAA", cut="2026-06-18", price=100, actual=100,
+                predictions={m: {"point": 100} for m in ("flat", "technical", "sec", "combined")})
+    target, key = (case, field) if field in case else (case["predictions"][field], "point")
+    target[key] = inside
+    assert reconcile([case], expected, {})["matched"] == 1
+    target[key] = boundary
+    with pytest.raises(ValueError, match="Price parity"):
+        reconcile([case], expected, {})
+
+
+@pytest.mark.parametrize("historical,change,pending", [
+    ("10", "0.0005", None),
+    ("10", "0.00049", 10.0049),
+    ("10.004999999999999999", "0", 10),
+    ("10", "0.000499999999999999999", 10.005),
+])
+def test_oracle_half_cent_parity_before_json_rounding(tmp_path, monkeypatch, historical, change, pending):
+    from hashlib import sha256
+
+    from research.forecast import acceptance, dates
+
+    cuts = ["2025-03-18", "2025-09-18", "2025-12-18", "2026-03-18", "2026-06-18", "2026-12-18"]
+    rows = [dict(symbol="AAA", cut=cut, end=dates.window(cut)["end"], price=10,
+                 features={}, evidence=[], reason=None) for cut in cuts]
+    outcomes = [dict(symbol="AAA", cut=r["cut"], end=r["end"], actual=10, available_at=None)
+                for r in rows[:-1]]
+    data = dict(version=1, name="pilot", mode="reconstruction", sources=[{"id": "fictional"}],
+                rows=rows, outcomes=outcomes)
+    monkeypatch.setattr(acceptance.pilot, "load_pilot", lambda root, breaks: data)
+    prior = [dict(o, price=10, forecast=[10, 10, 10, "original"]) for o in outcomes[1:]]
+    (tmp_path / "year-review").mkdir()
+    (tmp_path / "sec").mkdir()
+    # Write numeric tokens verbatim so Python floats cannot round the fixture.
+    oracles = {
+        "year-review/verified.json": json.dumps({"rows": prior, "missing": []}).replace('"original"', historical),
+        "forecast.json": '{"stocks":{"AAA":{"close":10,"p":[0,0,0,%s]}}}' % change,
+    }
+    pins = {}
+    for name in ("forecast.py", "replay_year.py", "provenance.jsonl", "sec/log.jsonl",
+                 "company_tickers_exchange.json", *oracles):
+        raw = oracles.get(name, "null").encode()
+        (tmp_path / name).write_bytes(raw)
+        pins[name] = sha256(raw).hexdigest()
+    config = tmp_path / "manifest.json"
+    config.write_text(json.dumps(dict(pins=pins, historical=4, pending=1, breaks={}, abstentions=[])))
+    if pending is None:
+        with pytest.raises(ValueError, match="Price parity"):
+            acceptance.verify_pilot(config, tmp_path)
+    else:
+        report = acceptance.verify_pilot(config, tmp_path)
+        saved = acceptance.archive.load(tmp_path, report["dataset_id"])
+        assert saved["originals"][0]["prices"]["combined"] == float(historical)
+        assert saved["originals"][-1]["prices"]["combined"] == pending
+
+
 def test_wrong_abstention_reason_blocks_parity():
     from research.forecast.acceptance import reconcile
     bad=dict(symbol="AAA",cut="2026-03-18",end="2026-06-30",price=100,actual=80,
@@ -25,6 +87,19 @@ def test_wrong_abstention_reason_blocks_parity():
     expected={("AAA","2026-03-18"):dict(bad,reason="Fewer than two usable SEC ratios")}
     with pytest.raises(ValueError):
         reconcile([bad],{},expected)
+
+
+def test_abstention_prices_match_exact_decimals_and_nulls():
+    from research.forecast.acceptance import reconcile
+
+    case = dict(symbol="AAA", cut="2026-03-18", end="2026-06-30", price=10.1, actual=None,
+                status="abstained", reason="Missing filing")
+    original = dict(case, price=Decimal("10.10"))
+    skipped = {("AAA", "2026-03-18"): original}
+    assert reconcile([case], {}, skipped)["abstained"] == 1
+    original["price"] = Decimal("10.100000000000000001")
+    with pytest.raises(ValueError, match="abstention"):
+        reconcile([case], {}, skipped)
 
 
 @pytest.mark.skipif(not os.environ.get("RESEARCH_FORECAST_CHECK"), reason="Private pilot inputs")

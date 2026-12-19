@@ -9,6 +9,7 @@ from hashlib import sha256
 from threading import local
 
 from ..journal import IntegrityError, SubmissionConflict, canonical, utc
+from .dates import window
 
 
 def _schema(db):
@@ -63,8 +64,8 @@ def _in_space(entries, space):
 
 
 def seen(entries: dict, cuts: list[str], *, space: str = "real") -> bool:
-    """Does this walk-forward fit reach a holdout claimed in this space?"""
-    through = max(cuts, default="")
+    """Even an earlier signal can disclose a close inside a claimed holdout."""
+    through = window(max(cuts))["end"] if cuts else ""
     return any(entry["action"] == "holdout" and through >= entry["request"]["cuts"][0]
                for entry in _in_space(entries, space).values())
 
@@ -77,13 +78,23 @@ def _protect(request, entries):
     if not cuts or cuts != sorted(set(cuts)):
         raise ValueError("Specify an ordered date partition.")
     entries = _in_space(entries, request.get("space", "real"))
+    if action in {"run", "holdout", "pilot"}:
+        resolved = {e["request"]["parent_id"] for e in entries.values()
+                    if e["action"] == "resolve" and e["status"] == "completed"}
+        # A second import may contain one of a registered cohort's outcomes.
+        # Never expose it (including indirectly through later fits) until settlement.
+        if any(e["action"] == "shadow" and e["status"] in {"running", "completed"}
+               and e["id"] not in resolved and e["request"]["cuts"][0] <= cuts[-1]
+               for e in entries.values()):
+            raise ValueError("Resolve the registered cohort before evaluating these dates.")
     # The claim consumes its reservation at begin, even if fitting never finishes.
     claims = {entry["request"]["parent_id"]: entry["status"]
               for entry in entries.values() if entry["action"] == "holdout"}
     if action == "holdout":
         parent = entries.get(request.get("parent_id"))
         if (not parent or parent["status"] != "completed" or parent["action"] != "reserve"
-                or any(parent["request"].get(k) != request.get(k) for k in ("dataset_id","cuts","policy"))
+                or any(parent["request"].get(k) != request.get(k)
+                       for k in ("dataset_id", "snapshot", "cuts", "policy"))
                 or parent["id"] in claims):
             raise ValueError("No unused, matching holdout reservation.")
         return
@@ -91,12 +102,15 @@ def _protect(request, entries):
         other = entry["request"]
         if other["action"] not in _PROTECTED:
             continue
+        # A reservation does not read outcomes. Only a *claim* consumes them.
+        if other["action"] == "reserve" and entry["status"] not in ("running", "completed"):
+            continue
         # A later walk-forward run also trains on earlier dates. Prevent it
         # from indirectly opening a still reserved window under a new alias.
-        if (other["action"] == "reserve" and cuts[-1] >= other["cuts"][0]
+        if (other["action"] == "reserve" and window(cuts[-1])["end"] >= other["cuts"][0]
                 and claims.get(entry["id"]) in (None, "running")):
             raise ValueError("Protected experiment interval.")
-        if action == "reserve" and other["cuts"][-1] >= cuts[0]:
+        if action == "reserve" and window(other["cuts"][-1])["end"] >= cuts[0]:
             raise ValueError("This interval has already been exposed.")
 
 

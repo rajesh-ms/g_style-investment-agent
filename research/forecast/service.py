@@ -9,6 +9,7 @@ from uuid import uuid4
 from ..journal import IntegrityError, SubmissionConflict, canonical
 from ..studies import fingerprint
 from . import archive, dates, example, experiment, ledger, metrics, models, report, review, shadow, strategies
+from .evidence import signal_reason
 
 
 _SETTLEMENTS = {"intake", "resolve", "correct"}
@@ -88,7 +89,7 @@ class Lab:
             raise ValueError("Wrong review parent.")
         data = self.data(parent["dataset_id"])
         row = next(r for r in data["rows"] if experiment.case_key(r) == key)
-        return parent, data, row
+        return parent, data, dict(row, reason=signal_reason(row))
 
     def _prepare(self, draft):
         action = draft["action"]
@@ -133,9 +134,9 @@ class Lab:
             for feature in row.get("signal_gaps", {}):
                 coverage.setdefault(feature, 0)
             for feature, value in row.get("features", {}).items():
-                coverage[feature] += int(not row["reason"] and value is not None)
+                coverage[feature] += int(not signal_reason(row) and value is not None)
         preview = dict(mode=mode,cutoffs=[dates.window(c)["cutoff"] for c in cuts],
-                       rows=len(rows),gaps=sum(bool(r["reason"]) for r in rows),
+                       rows=len(rows),gaps=sum(bool(signal_reason(r)) for r in rows),
                        feature_coverage=dict(coverage),
                        cost=None if outbound else "0",outbound=outbound,warning=warning)
         policy = fingerprint(models.manifest())
@@ -209,12 +210,14 @@ class Lab:
                 raise SubmissionConflict
             spec.update(draft=draft,preview_digest=digest)
             action = spec["action"]
-            if action == "reserve":
+            if action in {"reserve", "holdout"}:
                 if data["mode"] == "reconstruction":
                     raise ValueError("Reconstruction is already seen.")
                 final = sorted({r["cut"] for r in data["rows"] if r["cut"] >= spec["cuts"][0]})
-                if spec["cuts"] != final:
-                    raise ValueError("Reserve a terminal interval.")
+                if spec["cuts"] != final or any(
+                    dates.window(a)["end"][:7] != b[:7] for a, b in zip(final, final[1:])
+                ):
+                    raise ValueError("Reserve a contiguous terminal interval.")
             guard = None
             finish_guard = None
             if action in _SETTLEMENTS:
@@ -259,7 +262,8 @@ class Lab:
                     result = experiment.evaluate(data,spec["cuts"],progress=progress,holdout=action=="holdout")
                     result["elapsed_ms"] = round((monotonic()-start)*1000)
                     if action == "shadow":
-                        result["cohort"] = "simulated" if self.simulated else "forward"
+                        _require_pending_point(result)
+                        result["cohort"] = spec["cohort"]
                     if action == "holdout":
                         result["cohort"] = "holdout"
                     if action == "run" and ledger.seen(self.ledger.records(),spec["cuts"],space=spec["space"]):
@@ -282,7 +286,7 @@ class Lab:
             return {**record,"mode":"unavailable","request":spec.get("draft",spec)}
         if record["action"] == "vectorbt":
             parent = self.read(spec["parent_id"])
-            strategies.verify(self.root, record, parent)
+            strategies.verify(self.root, record, parent, self.data(parent["dataset_id"]))
             return {**record, "mode": parent["mode"]}
         data = self.data(record["dataset_id"])
         result = record["result"]
@@ -308,15 +312,21 @@ class Lab:
             if self._settle(spec, parent["result"]["cases"], received, data) != result:
                 raise IntegrityError
         elif record["action"] in _FORECASTS:
-            cases = result["cases"]
-            if (result["manifest"] != models.manifest() or metrics.summarize(cases) != result["summary"]
-                    or any(c["errors"] != {m:metrics.errors(c,m) for m in c["predictions"]} for c in cases)):
+            try:
+                cases = result["cases"]
+                experiment.verify_cases(data, spec["cuts"], cases)
+                if record["action"] == "shadow":
+                    _verify_registration(record, data)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise IntegrityError from exc
+            if result["manifest"] != models.manifest() or metrics.summarize(cases) != result["summary"]:
                 raise IntegrityError
         if report_only and record["action"] in _FORECASTS:
             report.annotate(result["cases"], data)
-            if record["action"] == "run" and (linked := strategies.linked_reports(self, record)):
+            if record["action"] == "run" and (linked := strategies.linked_reports(self, record, data)):
                 record["strategy_reports"] = linked
-        return {**record,"request":spec["draft"],"mode":result.get("cohort",data["mode"])}
+        return {**record, "request": spec["draft"], "mode": result.get("cohort", data["mode"]),
+                "evidence_mode": data["mode"], "basis": data.get("basis")}
 
     def reproduce(self, identity):
         stored = self.read(identity)
@@ -329,6 +339,26 @@ class Lab:
         if any(fingerprint(value) != fingerprint(stored["result"][key]) for key,value in fresh.items()):
             raise IntegrityError
         return {"id":identity,"matched":True}
+
+
+def _require_pending_point(result):
+    if not any(case["status"] == "pending" and case["predictions"]["flat"]["point"] == case["price"]
+               and case["price"] is not None for case in result["cases"]):
+        raise ValueError("Registration requires a pending forecast with a starting price.")
+
+
+def _verify_registration(record, data):
+    spec = record["request"]
+    cut, = spec["cuts"]
+    if (spec["snapshot"] != fingerprint(data) or spec["space"] != _space(data)
+            or spec["cohort"] != record["result"]["cohort"]):
+        raise IntegrityError
+    for field in ("created_at", "finished_at"):
+        origin = shadow.eligible(data, cut, datetime.fromisoformat(record[field]),
+                                 simulated=spec["cohort"] == "simulated")
+        if origin != spec["cohort"]:
+            raise IntegrityError
+    _require_pending_point(record["result"])
 
 
 def _check_settlement(entries, spec):

@@ -2,10 +2,174 @@ from copy import deepcopy
 
 import pytest
 
+from research.forecast import experiment, models
 from research.forecast.example import dataset
 
 
 CONTROLS = {"flat", "technical", "sec", "combined"}
+
+
+def test_a_future_identity_break_invalidates_scoring_without_erasing_the_forecast():
+    data = dict(dataset(), mode="reconstruction")
+    cut = "2026-06-18"
+    original = experiment.evaluate(data, [cut])["cases"][0]
+    assert original["predictions"]["expanded"]["point"] is not None
+    row = next(r for r in data["rows"] if experiment.case_key(r) == experiment.case_key(original))
+    data["identity_breaks"] = {row["symbol"]: ["2026-07-01"]}
+    row.update(reason="Security identity break", signal_reason=None)
+    cases = experiment.evaluate(data, [cut])["cases"]
+    experiment.verify_cases(data, [cut], cases)
+    changed = cases[0]
+    assert changed["predictions"] == original["predictions"]
+    assert changed["status"] == "abstained" and changed["errors"]["expanded"]["dollars"] is None
+    assert not changed["challenger_eligible"]
+
+
+@pytest.mark.parametrize("mode, reason", [
+    ("as_of", "Security identity break"), ("fictional", "Security identity break"),
+    ("reconstruction", "Missing filing"),
+])
+def test_signal_override_cannot_erase_a_known_gap(mode, reason):
+    data = dict(dataset(), mode=mode)
+    row = data["rows"][0]
+    row.update(reason=reason, signal_reason=None)
+    case = experiment.evaluate(data, [row["cut"]])["cases"][0]
+    assert all(p["point"] is None and p["reason"] == reason for p in case["predictions"].values())
+
+
+def test_verify_cases_rejects_rescored_actual_without_refitting(monkeypatch):
+    data = dataset()
+    cuts = [data["rows"][0]["cut"]]
+    cases = experiment.evaluate(data, cuts)["cases"]
+    monkeypatch.setattr(models, "forecast_window", lambda *args: pytest.fail("Unexpected refit"))
+    experiment.verify_cases(data, cuts, cases)
+
+    cases[0]["actual"] = 1.0
+    experiment.score(cases)
+    with pytest.raises(ValueError):
+        experiment.verify_cases(data, cuts, cases)
+
+
+@pytest.fixture(scope="module")
+def pending_forecast():
+    data = dataset()
+    cuts = ["2022-03-18"]
+    data["rows"] = [r for r in data["rows"] if r["cut"] <= cuts[0]]
+    data["outcomes"] = [o for o in data["outcomes"] if o["cut"] < cuts[0]]
+    cases = experiment.evaluate(data, cuts)["cases"]
+    assert cases[0]["status"] == "pending"
+    experiment.verify_cases(data, cuts, cases)
+    return data, cuts, cases
+
+
+@pytest.mark.parametrize("changes", [
+    {"direction": "down"}, {"direction": None}, {"point": -1, "direction": "down"},
+    {"point": True}, {"point": 500}, {"probability": 1.1}, {"probability": True},
+    {"probability": -.1, "probability_call": "down"}, {"probability_call": "flat"},
+    {"probability": .5, "probability_call": "up"}, {"probability_call": None},
+    {"bear": 110, "base": 100, "bull": 120}, {"bull": 0}, {"bear": True},
+    {"n": -1}, {"n": 40.5}, {"n": 1}, {"failed": True}, {"reason": "No data"},
+])
+def test_verify_cases_rejects_malformed_pending_predictions(pending_forecast, changes):
+    data, cuts, cases = pending_forecast
+    changed = deepcopy(cases)
+    changed[0]["predictions"]["combined"].update(changes)
+    with pytest.raises(ValueError):
+        experiment.verify_cases(data, cuts, changed)
+
+
+@pytest.mark.parametrize("model, changes", [
+    ("flat", {"probability_call": "down"}), ("flat", {"bear": 70}),
+    ("flat", {"reason": None}), ("flat", {"point": 81, "direction": "up"}),
+    ("combined", {"direction": "flat"}), ("combined", {"probability": .4}),
+    ("combined", {"base": 90}), ("combined", {"n": True}), ("combined", {"n": 1}),
+    ("combined", {"reason": " "}), ("combined", {"failed": 1}), ("combined", {"extra": 1}),
+])
+def test_verify_cases_rejects_inconsistent_sparse_or_withheld_outputs(model, changes):
+    data = dataset()
+    cuts = [data["rows"][0]["cut"]]
+    cases = experiment.evaluate(data, cuts)["cases"]
+    cases[0]["predictions"][model].update(changes)
+    experiment.score(cases)
+    with pytest.raises(ValueError):
+        experiment.verify_cases(data, cuts, cases)
+
+
+def test_verify_cases_accepts_partial_bands_and_independent_calls(pending_forecast):
+    data, cuts, cases = pending_forecast
+    changed = deepcopy(cases)
+    prediction = changed[0]["predictions"]["combined"]
+    assert prediction["direction"] == "up"
+    prediction.update(probability=.5, probability_call="down", bull=None, reason="Band outside price range")
+    experiment.verify_cases(data, cuts, changed)
+    prediction.update(bear=110, base=100)
+    with pytest.raises(ValueError):
+        experiment.verify_cases(data, cuts, changed)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_verify_cases_binds_oracle_and_receipt_wide_attribution_policy(legacy):
+    data = dataset()
+    cut = data["rows"][0]["cut"]
+    data["originals"] = [dict(symbol="EXAMPLE-01", cut=cut, prices={"combined": 83.25})]
+    for outcome in data["outcomes"][:2]:
+        outcome["attributions"] = {"flat": {"cause": "timing", "reference": "audit-7"}}
+    cases = experiment.evaluate(data, [cut], include_attributions=not legacy)["cases"]
+    experiment.verify_cases(data, [cut], cases)
+
+    changed = deepcopy(cases)
+    changed[0]["original"]["combined"] = 84
+    with pytest.raises(ValueError):
+        experiment.verify_cases(data, [cut], changed)
+    del changed[0]["original"]
+    with pytest.raises(ValueError):
+        experiment.verify_cases(data, [cut], changed)
+
+    changed = deepcopy(cases)
+    changed[0]["attributions"] = {"flat": {"cause": "model", "reference": "audit-8"}}
+    with pytest.raises(ValueError):
+        experiment.verify_cases(data, [cut], changed)
+    if not legacy:
+        del changed[0]["attributions"]
+        with pytest.raises(ValueError):
+            experiment.verify_cases(data, [cut], changed)
+
+
+def test_verify_cases_requires_every_selected_member_in_order_and_complete():
+    data = dataset()
+    cuts = [data["rows"][0]["cut"]]
+    cases = experiment.evaluate(data, cuts)["cases"]
+    incomplete = deepcopy(cases)
+    del incomplete[0]["predictions"]["flat"]
+    del incomplete[0]["errors"]["flat"]
+    for invalid in (cases[:-1], cases + cases[:1], cases[::-1], [cases[1], *cases[1:]],
+                    incomplete, [{}, *cases[1:]], None):
+        with pytest.raises(ValueError):
+            experiment.verify_cases(data, cuts, invalid)
+
+
+def test_verify_cases_checks_snapshot_fields_even_on_unscored_members():
+    data = dataset()
+    cuts = ["2020-03-18", "2020-06-18"]
+    data["through"] = "2020-06-30"
+    data["outcomes"] = data["outcomes"][:2]
+    data["outcomes"][0]["observed_end"] = "2020-06-29"
+    data["rows"][1]["reason"] = "Missing filing"
+    data["rows"].reverse()
+    cases = experiment.evaluate(data, cuts, holdout=True)["cases"]
+    assert [cases[i]["status"] for i in (0, 1, 2, 8)] == ["resolved", "abstained", "missing", "pending"]
+    experiment.verify_cases(data, cuts, cases)
+    for index, changes in [
+        (0, {"available_at": None}), (0, {"challenger_eligible": True}),
+        (0, {"challenger_reason": None}), (1, {"reason": "Other gap"}),
+        (1, {"actual": None}), (2, {"status": "pending"}), (2, {"evidence": []}),
+        (8, {"price": 99}), (8, {"end": "2020-09-29"}), (8, {"original": None}),
+        (8, {"challenger_eligible": 1}),
+    ]:
+        changed = cases.copy()
+        changed[index] = dict(cases[index], **changes)
+        with pytest.raises(ValueError):
+            experiment.verify_cases(data, cuts, changed)
 
 
 def test_documented_miss_is_joined_after_prediction_and_only_for_its_model():

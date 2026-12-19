@@ -7,6 +7,7 @@ import re
 from bisect import bisect_right
 from calendar import monthrange
 from datetime import UTC, date, datetime
+from fractions import Fraction
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
@@ -41,6 +42,36 @@ def _close(value):
     if type(value) in (int, float) and math.isfinite(value) and value > 0:
         return float(value)
     return None
+
+
+def _split_ratios(events, retrieved):
+    """New shares per old share, or unknown if the export cannot certify the basis."""
+    records = events.get("splits", {}) if isinstance(events, dict) else None
+    if not isinstance(records, dict):
+        return None
+    ratios = {}
+    for event in records.values():
+        if not isinstance(event, dict) or type(event.get("date")) is not int:
+            return None
+        try:
+            day = _day(event["date"])
+            if day in ratios or day > _AS_AT or day > retrieved[:10]:
+                return None
+            n, d = event.get("numerator"), event.get("denominator")
+            if not _close(n) or not _close(d):
+                return None
+            ratio = Fraction(str(n)) / Fraction(str(d))
+            if "splitRatio" in event:
+                label = event["splitRatio"]
+                if not isinstance(label, str) or not re.fullmatch(r"\d+(?:\.\d+)?:\d+(?:\.\d+)?", label):
+                    return None
+                left, right = map(Fraction, label.split(":"))
+                if not right or left != ratio * right:
+                    return None
+            ratios[day] = ratio
+        except (ValueError, OverflowError, OSError):
+            return None
+    return ratios
 
 
 class _Export:
@@ -104,14 +135,15 @@ class _Export:
         return facts["facts"], submissions["filings"]["recent"]
 
     def quote(self, symbol):
-        data = json.loads(self.read(f"yahoo/{symbol}.json"))["chart"]["result"][0]
+        name = f"yahoo/{symbol}.json"
+        data = json.loads(self.read(name))["chart"]["result"][0]
         if data["meta"]["symbol"] != symbol or data["meta"]["currency"] != "USD":
             raise ValueError("Unexpected quote issuer or currency")
         days = [_day(t) for t in data["timestamp"]]
         if days != sorted(set(days)):
             raise ValueError("Duplicate or unordered quote dates")
         values = data["indicators"]["quote"][0]["close"]
-        splits = [_day(s["date"]) for s in data.get("events", {}).get("splits", {}).values()]
+        splits = _split_ratios(data.get("events", {}), self.receipts[name]["retrieved"])
         return dict(zip(days, map(_close, values), strict=True)), splits
 
 
@@ -122,9 +154,7 @@ def _aligned(cut):
 
 
 def _technical(history):
-    valid = np.array([p for p in history if p is not None][-252:])
-    if len(valid) < 252:
-        return {}
+    valid = np.array(history)
     change = np.diff(valid[-15:])
     total = np.abs(change).sum()
     return dict(mom=float(valid[-1] / valid[-64] - 1),
@@ -139,6 +169,18 @@ def _evidence(row, key, source, unit="fraction", **metadata):
     if value is not None:
         row["evidence"].append(dict(id=f"pilot:{row['symbol']}:{row['cut']}:{key}",
                                     label=key, value=value, source=source, unit=unit, **metadata))
+
+
+def _annual_pe(row, annual, splits):
+    cut = row["cut"]
+    if splits is None or row["observed_cut"] != cut or any(annual["period"] < d <= cut for d in splits):
+        return None
+    # Undo only the vendor's later unit changes, never rebase control prices.
+    factor = math.prod(ratio for day, ratio in splits.items() if day > cut)
+    try:
+        return _close(row["price"] * factor / annual["eps"])
+    except OverflowError:
+        return None
 
 
 def _fundamentals(row, filings, splits):
@@ -168,10 +210,10 @@ def _fundamentals(row, filings, splits):
     if (not annual or pilot_facts.age(cut, annual["period"]) > 450
             or not annual["eps"] or annual["eps"] <= 0 or not math.isfinite(annual["eps"])):
         row["signal_gaps"]["fund_annual_pe"] = "Missing fresh positive annual diluted EPS"
-    elif any(annual["period"] < d <= cut for d in splits) or cut != row["cut"]:
+    elif (multiple := _annual_pe(row, annual, splits)) is None:
         row["signal_gaps"]["fund_annual_pe"] = "Unresolved split or price basis"
     else:
-        features["fund_annual_pe"] = row["price"] / annual["eps"]
+        features["fund_annual_pe"] = multiple
         _evidence(row, "fund_annual_pe", source, "multiple", period=annual["period"],
                   filed=annual["filing"], accession=annual["accession"],
                   price_source=f"yahoo/{row['symbol']}.json")
@@ -185,14 +227,15 @@ def _row(symbol, cut, window, days, prices, benchmark, breaks, filings, splits):
                features={}, evidence=[], signal_gaps={}, reason=None)
     if price is None:
         row["reason"] = "Missing close"
-    elif i >= 251 and any(days[i - 251] < b <= _quarter_end(window["end"]).isoformat()
-                          for b in breaks):
-        row["reason"] = "Security identity break"
     else:
-        features = _technical([prices[d] for d in days[max(i - 255, 0):i + 1]])
-        if not features:
+        retained = [d for d in days[max(i - 255, 0):i + 1] if prices[d] is not None][-252:]
+        if len(retained) < 252:
             row["reason"] = "Need 252 valid closes within 256 observations"
             return row
+        if any(retained[0] < b <= cut for b in breaks):
+            row["reason"] = "Security identity break"
+            return row
+        features = _technical([prices[d] for d in retained])
         aligned = _aligned(cut)
         features.update(signals.technical([prices.get(d) for d in aligned],
                                           [benchmark.get(d) for d in aligned]))
@@ -251,10 +294,16 @@ def load_pilot(root: Path, breaks: dict[str, list[str]]) -> dict:
         facts, recent = archive.issuer(symbol, cik)
         filings = pilot_facts.filings(facts.get("us-gaap") or facts.get("ifrs-full", {}))
         documents = pilot_text.documents(archive, symbol, cik, recent)
-        panel = [_row(symbol, cut, window, days, prices, benchmark, breaks.get(symbol, []), filings, splits)
+        changes = breaks.get(symbol, [])
+        panel = [_row(symbol, cut, window, days, prices, benchmark, changes, filings, splits)
                  for cut, window in schedule]
         for row in panel:
             _risk(row, documents)
+            # Apply the retrospective parity exclusion only after freezing signal inputs.
+            if row["features"] and any(row["cut"] < b <= _quarter_end(row["end"]).isoformat()
+                                       for b in changes):
+                row["signal_reason"] = row["reason"]
+                row["reason"] = "Security identity break"
         rows.extend(panel)
         outcomes.extend(o for row in panel if (o := _outcome(row, days, prices)))
     if archive.receipts.keys() - {s["id"] for s in archive.sources}:

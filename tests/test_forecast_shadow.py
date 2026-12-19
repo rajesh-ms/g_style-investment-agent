@@ -2,13 +2,12 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from research.forecast import example
-from research.forecast.shadow import intake, resolve
+from research.forecast import example, experiment
+from research.forecast.shadow import eligible, intake, resolve
 from research.studies import fingerprint
 
 
 def test_next_open_is_exclusive_and_backdating_refused():
-    from research.forecast.shadow import eligible
     data = example.dataset()
     cut = "2026-12-18"
     at = datetime.fromisoformat("2026-12-18T22:00:00Z")
@@ -20,6 +19,51 @@ def test_next_open_is_exclusive_and_backdating_refused():
             eligible(data, cut, stamp, simulated=True)
     with pytest.raises(ValueError):
         eligible(data, "2026-03-18", datetime.fromisoformat("2026-03-18T22:00:00Z"), simulated=True)
+
+
+@pytest.mark.parametrize("mode, simulated", [("fictional", True), ("as_of", False)])
+@pytest.mark.parametrize("through", ["2026-12-21", "2027-03-31", "2027-04-01", None])
+def test_registration_refuses_future_or_invalid_outcome_horizon(mode, simulated, through):
+    data = dict(example.dataset(), mode=mode, through=through)
+    at = datetime.fromisoformat("2026-12-18T22:00:00Z")
+    with pytest.raises(ValueError):
+        eligible(data, "2026-12-18", at, simulated=simulated)
+
+
+@pytest.mark.parametrize("members", ["absent", "abstained", "invalid_price"])
+def test_registration_requires_a_pending_member_at_the_selected_cut(members):
+    data = example.dataset()
+    cut = "2026-12-18"
+    if members == "absent":
+        data["rows"] = [r for r in data["rows"] if r["cut"] != cut]
+    else:
+        for row in data["rows"]:
+            if row["cut"] == cut:
+                if members == "abstained":
+                    row["reason"] = "Missing filing"
+                else:
+                    row["price"] = None
+    with pytest.raises(ValueError):
+        eligible(data, cut, datetime.fromisoformat("2026-12-18T22:00:00Z"), simulated=True)
+
+
+def test_mixed_registration_settles_only_pending_members():
+    cut = "2026-12-18"
+    data = example.dataset()
+    data["through"] = cut
+    data["rows"] = [r for r in data["rows"] if r["cut"] == cut][:2]
+    data["outcomes"] = []
+    data["rows"][1]["reason"] = "Missing filing"
+    at = datetime.fromisoformat("2026-12-18T22:00:00Z")
+    assert eligible(data, cut, at, simulated=True) == "simulated"
+    cases = experiment.evaluate(data, [cut])["cases"]
+    experiment.verify_cases(data, [cut], cases)
+    assert [c["status"] for c in cases] == ["pending", "abstained"]
+    quote = dict(symbol="EXAMPLE-01", close="55", split="2", available_at="2027-03-31T21:00:00Z",
+                 session="2027-03-31", basis="as_traded", action="split", source="practice")
+    settled = resolve(cases, [quote], datetime.fromisoformat("2027-04-01T10:00:00Z"))
+    assert settled[0]["status"] == "resolved" and settled[0]["actual"] == 110
+    assert settled[1] == cases[1]
 
 
 def test_shadow_split_abstention_and_late_expiry():

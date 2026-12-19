@@ -3,7 +3,7 @@ import { cohort, decisionTime, pct, signed, usd, type Case } from "./ForecastDat
 import { ScrollRegion, Table } from "./ForecastTable";
 import styles from "./forecast.module.css";
 
-type Props = { rows: Case[]; selected: Case; model: string };
+type Props = { rows: Case[]; selected: Case; model: string; basis?: string | null; fictional?: boolean };
 const calls = { up: "Up", down: "Down", flat: "Flat" };
 
 function fallbackDate(row: Case) {
@@ -105,11 +105,15 @@ function Selected({ selected: row, model }: Props) {
 }
 
 export function ForecastChart(props: Props) {
-  const { rows, selected, model } = props;
+  const { rows, selected, model, basis, fictional } = props;
+  const units = fictional ? "USD, fictional prices"
+    : basis === "as_traded" ? "USD, as-traded closes in starting share units"
+    : basis === "USD split-adjusted close, dividends excluded" ? "USD, split-adjusted, excluding dividends"
+    : "USD, share basis unavailable";
   return <>
     <Selected {...props} />
     <Plot {...props} />
-    <small>USD, split-adjusted, excluding dividends. Miss = predicted minus actual. A dash means unavailable.</small>
+    <small>{units}. Miss = predicted minus actual. A dash means unavailable.</small>
     <ScrollRegion name="Price comparison by quarter">
       <table aria-label="Quarterly prices">
         <thead><tr>{["Target", "Predicted", "Actual", "Miss", "P(up)", "Status"].map(k =>

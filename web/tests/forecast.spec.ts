@@ -388,3 +388,21 @@ test("operator records distinguish a simulated shadow from a forward cohort and 
     await page.unroute(`${endpoint}/${record.id}`);
   }
 });
+
+test("a saved holdout identifies its evidence and price basis", async ({ page }) => {
+  const record = await savedRun(page);
+  for (const [origin, basis, label, units] of [
+    ["as_of", "as_traded", "Historical as-of research", "as-traded"],
+    ["fictional", null, "Fictional simulation", "fictional"],
+  ] as const) {
+    await page.route(`${endpoint}/${record.id}`, route => route.fulfill({ json: {
+      ...record, action: "holdout", mode: "holdout", evidence_mode: origin, basis,
+      request: { ...record.request, action: "holdout" }, result: { ...record.result, cohort: "holdout" },
+    } }));
+    await page.reload();
+    const report = page.getByRole("region", { name: "Saved record" });
+    await expect(report).toContainText(`Holdout · ${label}`);
+    await expect(report.getByText(/Miss = predicted minus actual/)).toContainText(units);
+    await page.unroute(`${endpoint}/${record.id}`);
+  }
+});

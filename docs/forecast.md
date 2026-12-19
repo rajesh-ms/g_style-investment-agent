@@ -80,7 +80,11 @@ are operator decisions.
   Only scoped derived context may leave the machine. Never send real
   evidence without the right to do so. No numerical result can be changed.
 - `reserve`: supply `dataset_id` and the sorted, contiguous terminal
-  `cuts` before tuning. The model manifest is locked with the dates.
+  `cuts` before tuning. The model manifest and snapshot are locked with the dates.
+  The previous signal's target often falls inside the holdout. A development
+  run exposing that target blocks the reservation, and vice versa, even
+  under another dataset name. An interrupted reservation can be replaced
+  after recovery. Starting the evaluation consumes it even if the fit fails.
   `holdout` uses the identical selection and `parent_id` of the reservation.
   Research reconstructions cannot be reserved. Treat the separate journal as
   a local safeguard, not independent proof against an administrator.
@@ -89,7 +93,9 @@ are operator decisions.
 - `shadow`: `dataset_id` and one signal in `cuts`. Requires an eligible
   reviewed as-of dataset, registration from the cutoff until strictly before
   the next session's open, and no target data in the journal. A simulated
-  test clock never creates forward evidence.
+  test clock never creates forward evidence. At least one member needs
+  a pending forecast. Until group resolution, a separate run cannot reveal
+  that cohort's scores by reopening the period through another dataset.
 - `intake`: `parent_id` of a shadow and `observations` for one or more
   pending issuers after the target close. Submit each once by 22:00 UTC
   on the second trading day after the target. Never use a preview as proof
@@ -128,9 +134,13 @@ python -m research.forecast --db $db trials $runId
 python -m research.forecast --db $db read $trialId
 ```
 
-Each `vectorbt` invocation starts a distinct local trial. Use `trials`
-to locate an existing, failed or interrupted submission before retrying.
-Use `interrupt` only after its writer stops. Reopen the **parent** URL in
+Each `vectorbt` invocation with a verified parent reserves one trial ID
+before checking the basket or quotes. `trials` lists rejected inputs and
+failed executions as well as completed comparisons. It also marks an
+abandoned validation interrupted once its writer has stopped. The journal
+omits quote paths, invalid symbol strings and raw errors. A retry gets a
+new ID. Use `interrupt` for an execution only after its writer stops.
+Reopen the **parent** URL in
 Forecast Lab for the basket chart, strategy comparison, quarter-by-quarter
 error and returns. Below it the existing model and stock pickers cover the
 full forecast panel. Opening a record never starts the worker. Back up the
@@ -139,9 +149,14 @@ journal with its `forecast/<database-stem>/strategies/` snapshots.
 Only consecutive, completed pilot reconstruction quarters with every
 requested prediction and exact signal and target prices qualify. Raw chart
 bytes must match the dataset receipts. The worker receives only prices,
-dates, symbols, trading assumptions and binary positions. The desk checks
-each fill and every daily portfolio balance against an independent ledger,
-including on offline replay.
+dates, symbols, trading assumptions and binary positions. Offline replay
+of v1 and v2 receipts rebuilds eligibility, positions, trading sessions,
+quarter starts and costs from the parent forecast and the rules below.
+It checks every stored price for validity and matches target closes and
+in-window signal closes to the parent. The first signal predates the
+execution snapshot, so only the original comparison checks its close
+against the raw quotes. Replay checks each fill and daily balance against
+an independent ledger without reopening those quotes or refitting models.
 
 Start with $100,000 in independent, equal cash allocations. Each quarter,
 hold a stock if the forecast exceeds its signal close; otherwise hold cash.

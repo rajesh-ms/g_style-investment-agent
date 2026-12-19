@@ -136,6 +136,21 @@ def test_legacy_identity_window_includes_weekend_quarter_end(tmp_path):
     assert "identity" in row["reason"].lower()
 
 
+@pytest.mark.parametrize("missing,first,next_day", [
+    ([], "2024-09-17", "2024-09-18"),
+    ([21], "2024-09-16", "2024-09-17"),
+    ([21, 22, 23, 24], "2024-09-11", "2024-09-12"),
+])
+def test_identity_window_starts_at_first_retained_close(tmp_path, missing, first, next_day):
+    from research.forecast.pilot import load_pilot
+
+    export(tmp_path, missing=missing, facts=annual())
+    assert at(load_pilot(tmp_path, {"FICT": [first]}))["reason"] is None
+    row = at(load_pilot(tmp_path, {"FICT": [next_day]}))
+    assert row["reason"] == "Security identity break"
+    assert not row["features"]
+
+
 def annual():
     facts = {}
     for tag, amount in {
@@ -152,6 +167,20 @@ def annual():
                                 val=80 if tag == "Revenues" else 20))
         facts[tag] = {"units": {"USD": records}}
     return facts
+
+
+@pytest.mark.parametrize("has_filing", [True, False])
+def test_future_identity_exclusion_preserves_cutoff_inputs(tmp_path, has_filing):
+    from research.forecast.pilot import load_pilot
+
+    export(tmp_path, facts=annual() if has_filing else {})
+    original = at(load_pilot(tmp_path, {}))
+    excluded = at(load_pilot(tmp_path, {"FICT": ["2025-12-01"]}))
+    assert excluded["reason"] == "Security identity break"
+    assert excluded["features"] == original["features"]
+    assert excluded["evidence"] == original["evidence"]
+    assert excluded["signal_gaps"] == original["signal_gaps"]
+    assert excluded["signal_reason"] == original["reason"]
 
 
 def test_only_pre_cut_filing_and_its_own_comparatives_enter_controls(tmp_path):
@@ -188,12 +217,17 @@ def test_sparse_or_stale_filing_abstains(tmp_path):
     assert "450" in at(load_pilot(tmp_path, {}))["reason"]
 
 
-def test_annual_multiple_and_cash_flow_require_comparable_contexts(tmp_path):
-    from research.forecast.pilot import load_pilot
-
+def annual_with_eps():
     facts = annual()
     eps = dict(facts["NetIncomeLoss"]["units"]["USD"][0], val=5)
     facts["EarningsPerShareDiluted"] = {"units": {"USD/shares": [eps]}}
+    return facts
+
+
+def test_annual_multiple_and_cash_flow_require_comparable_contexts(tmp_path):
+    from research.forecast.pilot import load_pilot
+
+    facts = annual_with_eps()
     export(tmp_path, facts=facts)
     row = at(load_pilot(tmp_path, {}))
     assert row["features"]["fund_annual_pe"] == 20
@@ -205,6 +239,56 @@ def test_annual_multiple_and_cash_flow_require_comparable_contexts(tmp_path):
     assert row["features"].get("fund_annual_pe") is None
     assert "split" in row["signal_gaps"]["fund_annual_pe"]
     assert row["features"].get("fund_cfo_yoy") is None
+
+
+@pytest.mark.parametrize("ratios,expected", [
+    ([(2, 1)], 40),
+    ([(1, 5)], 4),
+    ([(3, 2), (1, 5)], 6),
+])
+def test_later_splits_restore_only_annual_pe_units(tmp_path, ratios, expected):
+    from research.forecast.pilot import load_pilot
+
+    facts = annual_with_eps()
+    export(tmp_path, facts=facts)
+    baseline = load_pilot(tmp_path, {})
+    splits = [dict(date=stamp, numerator=n, denominator=d)
+              for stamp, (n, d) in zip([1759276800, 1761955200], ratios)]
+    export(tmp_path, facts=facts, splits=splits)
+    data = load_pilot(tmp_path, {})
+    row = at(data)
+    assert row["features"] == {**at(baseline)["features"], "fund_annual_pe": expected}
+    assert row["price"] == 100
+    assert at(data, key="outcomes") == at(baseline, key="outcomes")
+    receipt = next(e for e in row["evidence"] if e["label"] == "fund_annual_pe")
+    assert receipt["value"] == expected
+    assert receipt["price_source"] == "yahoo/FICT.json"
+    assert "split" in at(data, "2025-12-18")["signal_gaps"]["fund_annual_pe"]
+
+
+@pytest.mark.parametrize("events", [
+    [{"date": 1759276800}],
+    [{"date": 1759276800, "numerator": 2, "denominator": 0}],
+    [{"date": 1759276800, "numerator": -1, "denominator": 2}],
+    [{"date": 1759276800, "numerator": True, "denominator": 2}],
+    [{"date": 1759276800, "numerator": 1e308, "denominator": 1}],
+    [{"date": 1759276800, "numerator": 1e308, "denominator": 1e-30}],
+    [{"date": 1759276800, "numerator": 1e-30, "denominator": 1e308}],
+    [{"date": 1759276800, "numerator": 2, "denominator": 1, "splitRatio": "1:2"}],
+    [{"date": 1759276800, "numerator": n, "denominator": 1} for n in (2, 3)],
+    [{"numerator": 2, "denominator": 1}],
+    [{"date": 1798761600, "numerator": 2, "denominator": 1}],  # Beyond the export.
+])
+def test_uncertain_split_basis_withholds_only_pe(tmp_path, events):
+    from research.forecast.pilot import load_pilot
+
+    export(tmp_path, facts=annual_with_eps(), splits=events)
+    row = at(load_pilot(tmp_path, {}))
+    assert row["reason"] is None and row["price"] == 100
+    assert row["features"]["capital"] == .4
+    assert row["features"].get("fund_annual_pe") is None
+    assert "split" in row["signal_gaps"]["fund_annual_pe"]
+    assert all(e["label"] != "fund_annual_pe" for e in row["evidence"])
 
 
 def test_risk_section_must_be_dated_and_bound_to_the_submission(tmp_path):

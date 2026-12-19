@@ -127,23 +127,90 @@ def _resolve_inputs(e, sources, cutoff, observations):
             key = s.get("supersedes")
 
 
-def _bound_signals(row, receipts, cutoff):
+_PILOT_QUOTES = {"lag1", "lag2", "lag3", "lag4", "tech_benchmark", "tech_relative",
+                 "tech_vol_change", "tech_drawdown", "tech_reversal"}
+
+
+def signal_reason(row):
+    """Separate a pilot's original cutoff gap from its later outcome exclusion."""
+    if row.get("reason") == "Security identity break":
+        return row.get("signal_reason", row["reason"])
+    return row.get("reason")
+
+
+def check_signal_reason(data, row):
+    if "signal_reason" not in row:
+        return
+    require(data["mode"] == "reconstruction" and row["reason"] == "Security identity break")
+    require(row["signal_reason"] is None or
+            (isinstance(row["signal_reason"], str) and row["signal_reason"].strip()))
+    breaks = data["identity_breaks"][row["symbol"]]
+    require(isinstance(breaks, list))
+    # The legacy window includes a weekend after the final trading session.
+    require(any(row["cut"] < period_day(d).isoformat() and d[:7] <= row["end"][:7] for d in breaks))
+
+
+def _pilot_receipt(sources, source):
+    receipt = sources[source]
+    require(receipt and receipt["version"] == 1)
+    for field in ("raw_sha256", "sha256"):
+        require(re.fullmatch("[a-f0-9]{64}", receipt[field]))
+
+
+def _pilot_feature(row, evidence, sources):
+    """Only the original pilot fields have a non-signals-v1 evidence format."""
+    key, symbol, cut = evidence["label"], row["symbol"], row["cut"]
+    require(evidence["id"] == f"pilot:{symbol}:{cut}:{key}")
+    quote = f"yahoo/{symbol}.json"
+    source = evidence["source"]
+    observed = period_day(row.get("observed_cut", cut))
+    period = period_day(evidence["period"])
+    require(observed <= period_day(cut) and period <= observed)
+    unit = {"tech_reversal": "sign", "fund_annual_pe": "multiple"}.get(key, "fraction")
+    require(evidence["unit"] == unit)
+    if key in _PILOT_QUOTES:
+        require(source == ("yahoo/QQQ.json" if key == "tech_benchmark" else quote))
+        require(period == observed)
+    else:
+        require(period <= period_day(evidence["filed"]) < observed and evidence["accession"].strip())
+        age = (observed - period).days
+        require(age <= 450)
+        if key == "text_risk_density":
+            require(source in {f"sec/{symbol}.10-K.htm.gz", f"sec/{symbol}.10-Q.htm.gz"})
+            require(evidence["method"] == "risk-lexicon-v1" and 0 <= evidence["value"] <= 1)
+            require(not source.endswith(".10-Q.htm.gz") or age <= 150)
+        else:
+            require(key in {"fund_cfo_yoy", "fund_annual_pe"} and source == f"sec/{symbol}.facts.json.gz")
+            if key == "fund_annual_pe":
+                require(evidence["price_source"] == quote and evidence["value"] > 0 and observed.isoformat() == cut)
+                _pilot_receipt(sources, quote)
+    _pilot_receipt(sources, source)
+
+
+def _bound_signals(row, receipts, cutoff, sources):
     signals = []
     observed = set()
+    claimed = {k for k, v in row["features"].items() if v is not None}
+    if receipts is None:
+        # Compatibility controls predate signal manifests. They may have no locator.
+        claimed -= _TECHNICAL | _ACCOUNTING
     for e in row["evidence"]:
         derived = isinstance(e, dict) and e.get("policy") == "signals-v1"
         if not derived and receipts is None:
-            continue
-        key = e["id"]
+            key = e.get("label")
+            if key not in claimed:
+                continue
+            _pilot_feature(row, e, sources)
+        else:
+            key = e["id"]
         require(key not in observed and e["label"].strip())
         require(number(e["value"]) and row["features"][key] == e["value"])
         observed.add(key)
         if derived:
             signals.append(e)
-        else:
+        elif receipts is not None:
             receipts.control(e, row.get("instrument", row["symbol"]), row["cut"], cutoff)
-    if receipts is not None:
-        require({k for k, v in row["features"].items() if v is not None} == observed)
+    require(claimed == observed)
     return signals
 
 
@@ -154,7 +221,7 @@ def check_signals(data, receipts):
     rows, expected = [], []
     for row in data["rows"]:
         cutoff = instant(window(row["cut"])["cutoff"])
-        signals = _bound_signals(row, receipts, cutoff)
+        signals = _bound_signals(row, receipts, cutoff, sources)
         if not signals:
             continue
         for e in signals:

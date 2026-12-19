@@ -99,11 +99,15 @@ def _sufficient(ratios, dates):
     return len(ratios) >= _MIN_CASES and dates >= _MIN_DATES
 
 
+def _direction(point, price):
+    return "up" if point > price else "down" if point < price else "flat"
+
+
 def _calibrate(prices, points, sample):
     ratios, dates = sample
     n = len(ratios)
-    results = [dict(point=float(point), direction="up" if point > price else
-                    "down" if point < price else "flat", probability=None, probability_call=None,
+    results = [dict(point=float(point), direction=_direction(point, price),
+                    probability=None, probability_call=None,
                     bear=None, base=None, bull=None, n=n, reason="Insufficient pooled calibration history")
                for price, point in zip(prices, points, strict=True)]
     if not _sufficient(ratios, dates):
@@ -156,6 +160,39 @@ def _withheld(reason: str, *, failed: bool = False):
     if failed:
         result["failed"] = True
     return result
+
+
+def verify_prediction(name, price, result):
+    """Check a saved model output without fitting or recalibrating it."""
+    point, probability, n = result["point"], result["probability"], result["n"]
+    reason = result["reason"]
+    if type(n) is not int or n < 0 or (reason is not None and not reason.strip()):
+        raise ValueError("Invalid calibration count or reason.")
+    if "failed" in result and (result["failed"] is not True or point is not None):
+        raise ValueError("Invalid forecast failure.")
+    expected = _withheld(reason, failed="failed" in result)
+    if point is None:
+        if reason is None or result != expected:
+            raise ValueError("Invalid withheld forecast.")
+        return
+    cap = 0 if name == "flat" else _POINT_CAP
+    if (type(point) not in (int, float) or point <= 0
+            or not price * (1 - cap) <= point <= price * (1 + cap)):
+        raise ValueError("Invalid forecast point.")
+    expected.update(point=point, direction=_direction(point, price), n=n)
+    if probability is not None:
+        if type(probability) not in (int, float) or not 0 <= probability <= 1 or n < _MIN_CASES:
+            raise ValueError("Invalid forecast probability.")
+        bands = [result[k] for k in ("bear", "base", "bull") if result[k] is not None]
+        if (any(type(v) not in (int, float) or v <= 0 for v in bands)
+                or bands != sorted(bands) or (len(bands) == 3) != (reason is None)):
+            raise ValueError("Invalid forecast bands.")
+        expected.update(probability=probability, probability_call="up" if probability > .5 else "down",
+                        bear=result["bear"], base=result["base"], bull=result["bull"])
+    elif reason is None:
+        raise ValueError("Missing calibration reason.")
+    if result != expected:
+        raise ValueError("Inconsistent forecast output.")
 
 
 def _ar(train, test, y):

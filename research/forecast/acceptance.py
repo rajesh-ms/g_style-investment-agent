@@ -1,5 +1,6 @@
 """Reconcile an independently frozen pilot. No oracle ever enters a model."""
 
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
@@ -8,6 +9,18 @@ from ..journal import Journal
 from . import archive, experiment, pilot, ledger, models
 
 CONTROLS = ("flat","technical","sec","combined")
+_HALF_CENT = Decimal("0.005")
+
+
+def _prices_match(a, b, *, exact=False):
+    if a is None or b is None:
+        return a is b
+    if any(type(value) not in (int, float, Decimal) for value in (a, b)):
+        return False
+    left, right = Decimal(str(a)), Decimal(str(b))
+    if not left.is_finite() or not right.is_finite():
+        return False
+    return left == right if exact else abs(left - right) < _HALF_CENT
 
 
 def reconcile(cases, expected, abstentions):
@@ -21,7 +34,8 @@ def reconcile(cases, expected, abstentions):
             ref = abstentions[key]
             if (case["status"] != "abstained" or not case["reason"]
                     or case["reason"] != ref["reason"] or case["end"] != ref["end"]
-                    or case["price"] != ref["price"] or case["actual"] != ref["actual"]):
+                    or not _prices_match(case["price"], ref["price"], exact=True)
+                    or not _prices_match(case["actual"], ref["actual"], exact=True)):
                 raise ValueError("Expected an abstention.")
             missing.add(key)
             continue
@@ -30,10 +44,8 @@ def reconcile(cases, expected, abstentions):
             raise ValueError("Unexpected eligibility.")
         observed = [case["price"],case["actual"],*[case["predictions"][m]["point"] for m in CONTROLS]]
         saved = [original["price"],original["actual"],*original["forecast"]]
-        for a,b in zip(observed, saved, strict=True):
-            if a is None and b is None:
-                continue
-            if a is None or b is None or not abs(a-b) < .005:
+        for a, b in zip(observed, saved, strict=True):
+            if not _prices_match(a, b):
                 raise ValueError("Price parity failure.")
         if "end" in original and case["end"] != original["end"]:
             raise ValueError("Target mismatch.")
@@ -72,8 +84,8 @@ def _check(root,cfg,destination,cuts):
     data["through"] = "2026-12-18"
     data["acceptance_pins"] = cfg["pins"]
     result = experiment.evaluate(data,cuts)
-    prior = archive.decode((root/"year-review/verified.json").read_bytes())
-    pending = archive.decode((root/"forecast.json").read_bytes())["stocks"]
+    prior = archive.decode((root/"year-review/verified.json").read_bytes(), parse_float=Decimal)
+    pending = archive.decode((root/"forecast.json").read_bytes(), parse_float=Decimal)["stocks"]
     skipped = {(r["symbol"],r["cut"]):r for r in prior["missing"]}
     if sorted([s,c,r["end"]] for (s,c),r in skipped.items()) != sorted(cfg["abstentions"]):
         raise ValueError("Expected missing records changed.")
@@ -81,10 +93,13 @@ def _check(root,cfg,destination,cuts):
     if len(expected) != cfg["historical"] or len(pending) != cfg["pending"]:
         raise ValueError("Coverage changed.")
     for symbol,r in pending.items():
+        close = Decimal(str(r["close"]))
         expected[symbol,cuts[-1]] = dict(price=r["close"],actual=None,end="2027-03-31",
-                                         forecast=[r["close"]*(1+p) for p in r["p"]])
+                                         forecast=[close * (1 + Decimal(str(p))) for p in r["p"]])
     report = reconcile(result["cases"],expected,skipped)
     # Join the frozen comparison only after the acceptance fit succeeds.
+    for row in expected.values():
+        row["forecast"] = [float(p) if isinstance(p, Decimal) else p for p in row["forecast"]]
     data["originals"] = [dict(symbol=k[0],cut=k[1],prices=dict(zip(CONTROLS,r["forecast"],strict=True)))
                          for k,r in expected.items()]
     report["dataset_id"] = archive.save(destination,data)

@@ -106,6 +106,22 @@ least ten distinct stocks, the exact twenty target dates from Q4 2021
 through Q3 2026, each price error, the quarterly means and execution inputs.
 Reopening the parent verifies the daily ledger without invoking VectorBT.
 
+## M18 integrity checks
+
+Use the original pilot manifest for `RESEARCH_FORECAST_CHECK` and the
+five-year manifest above for `RESEARCH_FIVE_YEAR_CHECK`. Reimport into a
+**new** local journal to apply corrected share units. An old snapshot
+remains an audit of its original inputs; reopening or refitting it does not
+repair a price-to-earnings multiple computed on incompatible share units.
+Do not overwrite old receipts.
+
+| Boundary | Regression evidence |
+| --- | --- |
+| Input | [Pilot](../tests/test_forecast_pilot.py) checks missing closes around identity changes and later, multiple, reverse or ambiguous splits. [Archive](../tests/test_forecast_archive.py) rejects unsupported signals and fictional grading keys on real evidence. |
+| Comparison | [Acceptance](../tests/test_forecast_acceptance.py) checks decimal half-cent boundaries. [Ledger](../tests/test_forecast_ledger.py) checks overlapping target dates, changed inputs, concurrent claims and recovery. |
+| Disclosure | [Service](../tests/test_forecast_api.py) checks shadow registration and disclosure across aliases. [Browser](../web/tests/forecast.spec.ts) checks that the evaluation label does not replace the data origin or price basis. |
+| Replay | [Experiment](../tests/test_forecast_experiment.py) rebuilds the outcome join and validates saved predictions without fitting. [Strategy](../tests/test_forecast_strategies.py) tests an internally balanced account with the wrong positions and interrupted validations. |
+
 ## Limits
 
 The private replay used historical Yahoo Finance closes and SEC filings for a

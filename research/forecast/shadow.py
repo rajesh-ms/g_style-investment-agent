@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from ..market_calendar import close, day
 from ..market_review import instant
 from ..studies import fingerprint
+from . import models
 from .dates import window
 from .evidence import check_source
 
@@ -14,8 +15,12 @@ def eligible(data: dict, cut: str, now: datetime, *, simulated=False) -> str:
     dates = window(cut)
     if not instant(dates["cutoff"]) <= now < instant(dates["next_open"]):
         raise ValueError("Outside the registration window.")
-    if any(o["end"] >= dates["end"] for o in data["outcomes"]) or any(r["cut"] > cut for r in data["rows"]):
+    if (day(data.get("through", cut)) > day(cut)
+            or any(o["end"] >= dates["end"] for o in data["outcomes"])
+            or any(r["cut"] > cut for r in data["rows"])):
         raise ValueError("Later evidence is already present.")
+    if not any(r["cut"] == cut and models.start_gap(r) is None for r in data["rows"]):
+        raise ValueError("Registration requires at least one pending forecast.")
     if simulated and data["mode"] == "fictional":
         return "simulated"
     if data["mode"] != "as_of":

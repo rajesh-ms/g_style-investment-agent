@@ -95,7 +95,8 @@ export function Forecast() {
     </div>
     {current && <section key={current.id} className="composer" aria-label="Saved record" tabIndex={-1} ref={focus}>
       <div className="row">
-        <strong>{cohort(current.mode)}{current.cohort && ` · ${cohort(current.cohort)}`}</strong>
+        <strong>{[...new Set([current.mode, current.evidence_mode, current.cohort])]
+          .filter((value): value is string => !!value).map(cohort).join(" · ")}</strong>
         <button className="link" disabled={!!busy} onClick={replay}>Verify saved record</button>
       </div>
       <small>{utc(current.created_at)} · Dataset {current.dataset_id}</small>

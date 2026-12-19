@@ -102,6 +102,32 @@ def test_reviewed_closes_round_trip(tmp_path):
     assert archive.load(tmp_path, archive.save(tmp_path, data)) == data
 
 
+@pytest.mark.parametrize("dataset", [reviewed, reconstruction])
+def test_real_evidence_cannot_supply_its_own_fictional_grading_key(dataset):
+    data = dataset()
+    data["rows"][0]["rubric"] = {"support": ["F01"], "contradiction": ["F06"]}
+    with pytest.raises(ValueError):
+        archive.validate(data)
+
+
+@pytest.mark.parametrize("dataset", [reviewed, reconstruction])
+def test_only_a_confirmed_retrospective_identity_break_may_override_signal_eligibility(dataset):
+    data = dataset()
+    row = data["rows"][0]
+    row.update(reason="Missing filing", signal_reason=None)
+    with pytest.raises(ValueError):
+        archive.validate(data)
+    row.update(reason="Security identity break")
+    with pytest.raises(ValueError):
+        archive.validate(data)
+    data["identity_breaks"] = {"DEMO": ["2026-07-20"]}
+    if data["mode"] == "as_of":
+        with pytest.raises(ValueError):
+            archive.validate(data)
+    else:
+        archive.validate(data)
+
+
 @pytest.mark.parametrize("mode", ["as_of", "reconstruction", "fictional"])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_one_row_per_instrument_and_signal_date(mode, explicit):
@@ -288,6 +314,50 @@ def test_recompute_derived_values_and_lineage(mode, change):
 def test_reconstruction_binds_feature_to_signal_evidence(value):
     data = enriched("reconstruction")
     data["rows"][0]["features"]["macro_rate"] = value
+    with pytest.raises(ValueError):
+        archive.validate(data)
+
+
+@pytest.mark.parametrize("feature", ["macro_rate", "text_sentiment", "fund_surprise",
+                                      "fund_annual_pe", "tech_drawdown", "lag2", "fund_new"])
+@pytest.mark.parametrize("unmarked", [False, True])
+def test_reconstruction_cannot_bypass_signal_validation_by_omitting_policy(feature, unmarked):
+    data = reconstruction()
+    row = data["rows"][0]
+    row["features"][feature] = .1
+    if unmarked:
+        row["evidence"].append(dict(id=feature, source="pilot", label=feature, value=.1))
+    with pytest.raises(ValueError):
+        archive.validate(data)
+
+
+@pytest.mark.parametrize("fault", ["filed", "absent_period", "price_receipt", "unit", "future_lag"])
+def test_reconstruction_verifies_pilot_units_dates_and_both_pe_receipts(fault):
+    data = reconstruction()
+    row = data["rows"][0]
+    price, filing = "yahoo/DEMO.json", "sec/DEMO.facts.json.gz"
+    data["sources"] = [dict(id=name, version=1, raw_sha256="a"*64, sha256="a"*64)
+                       for name in (price, filing)]
+    row.update(features={"fund_annual_pe": 11, "lag1": .2})
+    pe = dict(id="pilot:DEMO:2026-06-18:fund_annual_pe", label="fund_annual_pe", unit="multiple",
+              period="2025-12-31", filed="2026-02-02", accession="F1", source=filing,
+              price_source=price, value=11)
+    lag = dict(id="pilot:DEMO:2026-06-18:lag1", label="lag1", unit="fraction",
+               period="2026-06-18", source=price, value=.2)
+    row["evidence"] = [pe, lag]
+    archive.validate(data)
+    if fault == "filed":
+        pe["filed"] = ""
+    elif fault == "absent_period":
+        del pe["period"]
+    elif fault == "price_receipt":
+        row["evidence"].remove(lag)
+        del row["features"]["lag1"]
+        data["sources"][0] = dict(id=price)
+    elif fault == "unit":
+        lag["unit"] = "USD"
+    else:
+        lag["period"] = "2026-06-19"
     with pytest.raises(ValueError):
         archive.validate(data)
 

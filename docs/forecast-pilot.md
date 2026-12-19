@@ -43,11 +43,29 @@ end. Outcome `available_at` is unknown. Missing and pending targets have
 no outcome. A row with a `reason` is an abstention, even if an outcome exists.
 
 The controls take the last 252 positive finite closes among 256 observations,
-requiring a valid starting price. Reject a supplied break after the first
-of the 252 observation dates through calendar quarter-end, including a
-weekend after the target session. Compute 63-session momentum,
+requiring a valid starting price. Missing closes can move the first retained
+date back by up to four observations. A break on that first date is allowed;
+a break after it through the signal date invalidates the window.
+Compute 63-session momentum,
 distance to the 200-close mean, return from index 0 to 230, annualized sample
 volatility of 63 log returns, and simple 14-change RSI (50 when flat).
+
+Legacy parity also excludes a break **after** the signal through calendar
+quarter-end, including a weekend after the target session. This is a
+retrospective exclusion, not information available at decision time. New
+imports freeze the features, evidence and gaps first. On rows affected only
+by this later exclusion, `reason` preserves the legacy identity abstention
+and `signal_reason` preserves the cutoff decision (possibly null). Candidate
+prediction must use `row.get("signal_reason", row["reason"])` on these pilot
+rows and never train or score on an outcome across an identity break.
+An evaluator using only `reason` applies legacy selection to all arms.
+Older snapshots without retained cutoff inputs cannot recover them by
+clearing the abstention; import a new reconstruction instead.
+
+Acceptance requires an absolute decimal difference **below** USD 0.005
+for every eligible starting close, actual and control price. Pending prices
+are reconstructed using decimal returns before comparing. Do not round to
+cents first. Exclusions must still match the frozen oracle.
 
 Group USD facts from 2014 by filing day, accession and form. Select the
 newest period with at least two selected tags, breaking ties by filing day.
@@ -66,11 +84,19 @@ Missing ratios stay null. No imputation or model fitting occurs here.
 - `fund_cfo_yoy` is the operating cash-flow difference divided by the
   absolute nonzero prior amount. Require the same filing and tag, durations
   within ten days and ends 350–380 days apart.
-- `fund_annual_pe` uses the signal close and latest annual positive diluted
-  USD EPS within 450 days. Withhold for nonmatching signal dates or a split
-  observed since the period end. This is a last-fiscal-year multiple, not
-  rolling or consensus earnings. The export cannot certify historical
-  share units against later vendor adjustments.
+- `fund_annual_pe` uses the scheduled signal close and latest positive annual
+  diluted USD EPS within 450 days. Withhold for a missing scheduled close
+  or a split after the EPS period through the signal date. For historical
+  reconstruction only, undo the vendor's later split adjustments by
+  multiplying the close by each later new-shares/old-shares ratio from the
+  receipted quote, once. For example, a stored $50 before a later 2:1 split
+  represents $100 in the original units; $5 reported EPS gives 20×.
+  Require unique effective dates through the export and receipt date,
+  positive finite numerator and denominator, and a consistent `splitRatio`
+  when present. An unresolved basis withholds the multiple. Ratios and
+  future event dates are not predictive inputs. Never change the stored
+  close, controls or outcome. This assumes the export's split history is
+  complete; it cannot establish an as-of vintage.
 - `text_risk_density` uses the newest eligible Item 1A section with at least
   100 alphabetic tokens. Stop at Item 1B (annual) or Item 2 (quarterly).
   The period-age limits are 450 and 150 days respectively. Count exact

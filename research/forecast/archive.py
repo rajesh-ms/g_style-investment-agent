@@ -10,7 +10,7 @@ from ..journal import IntegrityError, canonical
 from ..market_calendar import close, day
 from ..market_review import instant
 from .dates import window
-from .evidence import Receipts, check_member, check_signals, require as _require
+from .evidence import Receipts, check_member, check_signal_reason, check_signals, require as _require
 from .evidence import check_source as check_source  # Public settlement gate
 
 
@@ -21,8 +21,8 @@ def _unique(items):
     return result
 
 
-def decode(raw: bytes):
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+def decode(raw: bytes, *, parse_float=float):
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_float=parse_float)
 
 
 def validate(data: dict):
@@ -51,6 +51,8 @@ def validate(data: dict):
             instrument_dates.add(sample)
             keys[key] = instrument
             _require(isinstance(r["evidence"], list) and isinstance(r["features"], dict))
+            _require(data["mode"] == "fictional" or r.get("rubric") is None)
+            check_signal_reason(data, r)
             _require(not {"y", "actual", "outcome"}.intersection(r.keys() | r["features"].keys()))
             _require(all(v is None or type(v) in (float, int) for v in r["features"].values()))
             _require((r["reason"] and r["price"] is None) or

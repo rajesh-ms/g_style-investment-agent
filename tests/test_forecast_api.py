@@ -72,6 +72,25 @@ def test_preview_counts_zero_coverage_and_excludes_abstentions(tmp_path):
     assert preview["feature_coverage"]["mom"] == 7
 
 
+def test_future_identity_break_cannot_change_cutoff_preview_or_reviewer_factors(tmp_path):
+    from test_forecast_archive import reconstruction
+
+    lab = Lab(Journal(tmp_path / "lab.db"))
+    data = reconstruction()
+    row = data["rows"][0]
+    row.update(features={"mom": .2, "growth": -.1})
+    row.update(reason="Security identity break", signal_reason=None)
+    data["identity_breaks"] = {"DEMO": ["2026-07-20"]}
+    draft = dict(action="run", dataset_id=lab.ingest(data), cuts=[row["cut"]])
+    preview = lab.preview(draft)
+    assert preview["gaps"] == 0 and preview["feature_coverage"]["mom"] == 1
+    saved = lab.submit(draft, preview["preview_digest"], str(uuid4()))
+    assert saved["result"]["cases"][0]["status"] == "abstained"
+    request = dict(action="review", parent_id=saved["id"], symbol="DEMO", cut=row["cut"], mode="local")
+    report = lab.submit(request, lab.preview(request)["preview_digest"], str(uuid4()))
+    assert len(report["result"]["factors"]) == 2
+
+
 def test_originals_display_only_after_fitting(tmp_path):
     data = example.dataset()
     data["originals"] = [dict(symbol="EXAMPLE-01",cut="2026-06-18",prices={"combined":1.25})]
@@ -111,7 +130,11 @@ def test_browser_report_resolves_only_display_metadata_and_labels_fallback_price
 def test_legacy_evidence_without_a_source_does_not_prevent_reopening(tmp_path):
     data = example.dataset()
     data["mode"] = "reconstruction"
+    # Only compatibility controls predate the signal evidence contract.
     row = data["rows"][0]
+    data["rows"], data["outcomes"] = [row], [data["outcomes"][0]]
+    row["features"] = {"mom": row["features"]["mom"]}
+    row["evidence"] = [e for e in row["evidence"] if e["id"] == "mom"]
     row["evidence"][0].pop("source")
     key = archive.save(tmp_path / "forecast" / "lab", data)
     client = desk(tmp_path)
@@ -139,6 +162,56 @@ def test_refit_preserves_legacy_scoring_when_archive_already_had_notes(tmp_path)
     assert lab.read(key)["result"] == original
 
 
+def test_offline_replay_rejects_consistently_scored_but_wrong_outcome(tmp_path):
+    from research.forecast import experiment, models
+    from research.studies import fingerprint
+
+    lab = Lab(Journal(tmp_path / "lab.db"))
+    data = example.dataset()
+    dataset_id = lab.ingest(data)
+    draft = dict(action="run", dataset_id=dataset_id, cuts=["2020-03-18"])
+    key = str(uuid4())
+    lab.ledger.begin(key, dict(draft, draft=draft, policy=fingerprint(models.manifest()), space="practice"))
+    data["outcomes"][0]["actual"] = 999
+    lab.ledger.finish(key, experiment.evaluate(data, draft["cuts"]))
+    with pytest.raises(IntegrityError):
+        lab.read(key, report_only=True)
+
+
+@pytest.mark.parametrize("fault", ["cohort", "time", "snapshot", "fictional", "empty"])
+def test_shadow_replay_checks_registration_not_only_saved_scores(tmp_path, fault):
+    from datetime import datetime
+    from research.forecast import experiment, models
+    from research.studies import fingerprint
+
+    clock = datetime.fromisoformat("2026-12-18T22:00:00Z")
+    lab = Lab(Journal(tmp_path / "lab.db"), clock=lambda: clock)
+    data = example.dataset()
+    key = lab.ingest(data)
+    draft = dict(action="shadow", dataset_id=key, cuts=["2026-12-18"])
+    spec = dict(draft, draft=draft, snapshot=key, policy=fingerprint(models.manifest()),
+                cohort="simulated", space="practice")
+    result = experiment.evaluate(data, draft["cuts"])
+    result["cohort"] = "simulated"
+    if fault == "cohort":
+        result["cohort"] = "forward"
+    elif fault == "time":
+        clock = datetime.fromisoformat("2026-12-21T14:30:00Z")
+    elif fault == "snapshot":
+        spec["snapshot"] = "a" * 64
+    elif fault == "fictional":
+        spec["cohort"] = result["cohort"] = "forward"
+    else:
+        for case in result["cases"]:
+            for prediction in case["predictions"].values():
+                prediction.update(point=None, reason="Withheld")
+        result["summary"] = experiment.score(result["cases"])
+    lab.ledger.begin("shadow", spec)
+    lab.ledger.finish("shadow", result)
+    with pytest.raises(IntegrityError):
+        lab.read("shadow", report_only=True)
+
+
 def test_command_line_reproduce_and_no_unreviewed_submit(tmp_path,capsys):
     import json
     from research.forecast.__main__ import main
@@ -164,12 +237,58 @@ def test_confirmation_freezes_holdout_and_recovers_interruptions(tmp_path):
     assert lab.catalog()["records"][0]["id"] == saved["id"]
     displayed=desk(tmp_path).get(BASE+"/"+saved["id"]).json()
     assert displayed["action"]=="holdout" and displayed["mode"]=="holdout"
+    assert displayed["evidence_mode"] == "fictional"
     with pytest.raises(ValueError):
         submit(action="holdout",parent_id=lock["id"],**req)
     assert submit(action="run",**req)["mode"] == "already seen"
     key = str(uuid4())
     lab.ledger.begin(key,{"action":"run","cuts":["2025-03-18"]})
     assert lab.interrupt(key)["status"] == "interrupted"
+
+
+def test_terminal_reservation_cannot_skip_a_missing_calendar_quarter(tmp_path):
+    lab = Lab(Journal(tmp_path / "lab.db"))
+    data = example.dataset()
+    data["rows"] = [r for r in data["rows"] if r["cut"] != "2026-09-18"]
+    draft = dict(action="reserve", dataset_id=lab.ingest(data), cuts=["2026-06-18", "2026-12-18"])
+    with pytest.raises(ValueError, match="contiguous"):
+        lab.submit(draft, lab.preview(draft)["preview_digest"], str(uuid4()))
+
+
+def test_an_alias_cannot_publish_an_individual_shadow_score_before_group_resolution(tmp_path):
+    from datetime import datetime
+
+    now = datetime.fromisoformat("2026-12-18T22:00:00Z")
+    lab = Lab(Journal(tmp_path / "lab.db"), clock=lambda: now)
+
+    def submit(**draft):
+        return lab.submit(draft, lab.preview(draft)["preview_digest"], str(uuid4()))
+
+    cuts = ["2026-12-18"]
+    shadow = submit(action="shadow", dataset_id="example", cuts=cuts)
+    now = datetime.fromisoformat("2027-03-31T22:00:00Z")
+    data = example.dataset()
+    data["outcomes"].append(dict(symbol="EXAMPLE-01", cut=cuts[0], end="2027-03-31",
+                                 actual=101, available_at="2027-03-31T21:00:00Z"))
+    key = lab.ingest(data)
+    with pytest.raises(ValueError, match="cohort"):
+        submit(action="run", dataset_id=key, cuts=cuts)
+    quotes = [dict(symbol=row["symbol"], session="2027-03-31", close="101", split="1",
+                   available_at="2027-03-31T21:00:00Z", action="none", source="practice",
+                   basis="as_traded") for row in shadow["result"]["cases"]]
+    submit(action="resolve", parent_id=shadow["id"], observations=quotes)
+    ordinary = submit(action="run", dataset_id=key, cuts=cuts)
+    assert ordinary["result"]["summary"]["models"]["flat"]["scored"] == 1
+
+
+def test_reopened_report_describes_the_actual_price_basis(tmp_path):
+    from test_forecast_archive import reviewed
+
+    lab = Lab(Journal(tmp_path / "lab.db"))
+    key = lab.ingest(reviewed())
+    saved, _ = confirm(desk(tmp_path), dict(action="run", dataset_id=key, cuts=["2026-06-18"]))
+    assert saved["basis"] == "as_traded"
+    assert saved["evidence_mode"] == "as_of"
 
 
 def test_operator_receipts_stay_out_of_browser_reads_and_replay(tmp_path):

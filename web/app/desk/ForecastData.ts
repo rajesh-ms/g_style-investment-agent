@@ -55,7 +55,9 @@ type RecordInfo = {
 export type Progress = { id: string; status: string; done: number; total: number };
 export type Catalog = { datasets: Dataset[]; records: RecordInfo[]; progress: Progress[] };
 export type RunResult = { cases: Case[]; summary: Summary; manifest: object; cohort?: string };
-type Receipt = RecordInfo & { mode: string; cohort?: string; digest?: string };
+type Receipt = RecordInfo & {
+  mode: string; evidence_mode?: string; basis?: string | null; cohort?: string; digest?: string;
+};
 export type StrategyReport = {
   id: string; parent_id: string; parent_digest: string; engine: string; symbols: string[]; benchmark: string;
   initial_cash: number; fee: number; slippage_bps: number; sessions: number; first: string; last: string;

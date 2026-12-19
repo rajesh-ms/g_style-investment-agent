@@ -60,12 +60,23 @@ the future. Outcomes use their separate retrieval boundary. Multiple
 decision times can share sources. See the signal guide for event keys,
 pre-release consensus and guidance for future target periods.
 
+Keep review rubrics in fictional datasets only. `signal_reason` is reserved
+for a [retrospective pilot exclusion](forecast-pilot.md): the archive must
+show the security change after the cut and by calendar quarter-end. The
+exclude-from-scoring decision does not suppress the original signal, its
+preview or its reviewer factors.
+
 In `reconstruction`, validation checks the permissions and hashes of signal
 receipts and their ancestors, then replays each `signals-v1` claim. The
 feature value and full evidence must match the replay. Only `cash_flow`,
 `eps_ttm` and `risk` may use date-only filing dates strictly before `cut`;
-retrieval still requires a timestamp. Ordinary pilot evidence, historical
-fallbacks and unknown outcome timestamps keep their original contract.
+retrieval still requires a timestamp. Legacy controls can lack a locator.
+Other numeric features need replayable `signals-v1` evidence or the
+original pilot's named technical, accounting or risk-section evidence.
+The latter must match the symbol, date, units, value and source receipts,
+including the price receipt for annual P/E. This checks the recorded
+bindings; only reimporting the raw export checks the external file bytes.
+Historical fallbacks and unknown outcome timestamps keep their original contract.
 Reconstruction does not gain as-of status.
 
 `archive.check_source(s, at)` remains the separate permission and metadata

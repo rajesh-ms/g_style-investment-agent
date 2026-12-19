@@ -50,6 +50,7 @@ type Props = {
 
 export function ForecastRun({ run, busy, hasPreview, discard, preview }: Props) {
   const { cases, summary, manifest } = run.result;
+  const evidenceMode = run.evidence_mode ?? run.mode;
   const [params] = useState(() => new URLSearchParams(location.search));
   const [search, setSearch] = useState("");
   const [stock, setStock] = useState(params.get("symbol") ?? "");
@@ -77,7 +78,7 @@ export function ForecastRun({ run, busy, hasPreview, discard, preview }: Props) 
 
   return <>
     {run.result.cohort && run.mode !== run.result.cohort && <p>{cohort(run.result.cohort)}</p>}
-    {run.mode === "reconstruction" &&
+    {evidenceMode === "reconstruction" &&
       <p>Fixed watchlist with survivorship risk. Historical prices may be revised and source vintages incomplete.</p>}
     <ForecastStrategies run={run} busy={busy} />
     <h2 id="stock-forecasts" tabIndex={-1}>Actual vs predicted</h2>
@@ -110,7 +111,8 @@ export function ForecastRun({ run, busy, hasPreview, discard, preview }: Props) 
       </label>
     </fieldset>
     {selected ? <>
-      <ForecastChart rows={rows} model={model} selected={selected} />
+      <ForecastChart rows={rows} model={model} selected={selected} basis={run.basis}
+        fictional={evidenceMode === "fictional"} />
       <Sources key={`${symbol}-${selected.cut}`} row={selected}
         open={params.get("symbol") === symbol && params.get("cut") === selected.cut} />
       <section className={styles.division}>

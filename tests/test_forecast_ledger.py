@@ -120,6 +120,25 @@ def test_exposed_date_cannot_later_be_frozen(tmp_path):
         ledger.begin("b",dict(action="reserve",cuts=["2026-03-18"],dataset_id="alias"))
 
 
+@pytest.mark.parametrize("first", ["run", "reserve"])
+@pytest.mark.parametrize("dataset", ["a", "alias"])
+def test_development_outcomes_cannot_cross_the_first_reserved_signal(tmp_path, first, dataset):
+    from research.forecast.ledger import Ledger
+
+    ledger = Ledger(Journal(tmp_path / "lab.db"))
+    requests = {
+        "reserve": dict(action="reserve", cuts=["2026-06-18"], dataset_id="a"),
+        # The March signal exposes a June 30 close, after the June 18 cutoff.
+        "run": dict(action="run", cuts=["2026-03-18"], dataset_id=dataset),
+    }
+    other = "reserve" if first == "run" else "run"
+    assert ledger.begin(first, requests[first])
+    ledger.finish(first, {})
+    with pytest.raises(ValueError):
+        ledger.begin(other, requests[other])
+    assert ledger.begin("earlier", dict(requests["run"], cuts=["2025-12-18"]))
+
+
 @pytest.mark.parametrize("first", ["pilot", "reserve"])
 def test_pilot_and_reservation_exclude_each_other_across_aliases_at_begin(tmp_path, first):
     from research.forecast.ledger import Ledger
@@ -138,7 +157,8 @@ def test_pilot_and_reservation_exclude_each_other_across_aliases_at_begin(tmp_pa
     ledger.finish(first, {}, "failed" if first == "pilot" else "completed")
     with pytest.raises(ValueError):
         other.begin(second, requests[second])
-    assert other.begin("earlier", dict(requests["pilot"], cuts=["2025-12-18"]))
+    # December's outcome crosses March's cutoff; September's does not.
+    assert other.begin("earlier", dict(requests["pilot"], cuts=["2025-09-18"]))
 
 
 @pytest.mark.parametrize("action", ["run", "pilot", "shadow"])
@@ -170,6 +190,34 @@ def test_holdout_must_match_reservation_space_even_with_identical_dataset(tmp_pa
     assert ledger.begin("real", dict(claim, space="real"))
 
 
+def test_recovered_reservation_can_be_replaced_but_not_claimed(tmp_path):
+    from research.forecast.ledger import Ledger
+
+    ledger = Ledger(Journal(tmp_path / "lab.db"))
+    reserve = dict(action="reserve", cuts=["2026-06-18"], dataset_id="a", policy="locked")
+    ledger.begin("crashed", reserve)
+    with pytest.raises(ValueError):
+        ledger.begin("concurrent", reserve)
+    ledger.finish("crashed", {}, "interrupted")
+    with pytest.raises(ValueError):
+        ledger.begin("stale", dict(reserve, action="holdout", parent_id="crashed"))
+    assert ledger.begin("replacement", reserve)
+
+
+def test_holdout_claim_binds_the_snapshot_not_only_the_dataset_alias(tmp_path):
+    from research.forecast.ledger import Ledger
+
+    ledger = Ledger(Journal(tmp_path / "lab.db"))
+    reserve = dict(action="reserve", cuts=["2026-06-18"], dataset_id="example",
+                   snapshot="original", policy="locked")
+    ledger.begin("r", reserve)
+    ledger.finish("r", {})
+    claim = dict(reserve, action="holdout", parent_id="r")
+    with pytest.raises(ValueError):
+        ledger.begin("wrong", dict(claim, snapshot="replacement"))
+    assert ledger.begin("right", claim)
+
+
 @pytest.mark.parametrize("status", ["completed", "failed", "interrupted"])
 def test_consumption_survives_restart_and_labels_later_walk_forward_access(tmp_path, status):
     from research.forecast import ledger
@@ -197,7 +245,8 @@ def test_consumption_survives_restart_and_labels_later_walk_forward_access(tmp_p
     entries = reopened.records()
     assert ledger.seen(entries, ["2026-03-18"])
     assert ledger.seen(entries, later["cuts"])
-    assert not ledger.seen(entries, ["2025-12-18"])
+    assert ledger.seen(entries, ["2025-12-18"])
+    assert not ledger.seen(entries, ["2025-09-18"])
     assert not ledger.seen(entries, later["cuts"], space="practice")
 
 

@@ -143,7 +143,7 @@ Subsequent drafts use that receipt's UUID:
   and Learning. A truncated event stream is unavailable, not pending.
   This assumes a trusted local clock, intact journal and honest reviewed
   imports, not protection against an administrator changing or concealing
-  inputs. XNYS coverage currently ends in 2026.
+  inputs. XNYS coverage currently ends in 2027.
 
 ## Reading the figures
 

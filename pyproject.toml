@@ -2,7 +2,7 @@
 name = "g-style-investment-agent"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["fastapi", "pydantic>=2,<3", "uvicorn", "lxml>=6,<7", "tzdata"]
+dependencies = ["fastapi", "pydantic>=2,<3", "uvicorn", "lxml>=6,<7", "tzdata", "numpy==2.5.5"]
 
 [project.optional-dependencies]
 dev = ["pytest", "httpx", "httpx2"]

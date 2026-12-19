@@ -88,3 +88,17 @@ def test_import_cli(manifest, archive):
     assert success.returncode == 0 and "example-02" in success.stdout
     (manifest.parent / "second.xml").unlink()
     assert subprocess.run(command, capture_output=True).returncode != 0
+
+
+@pytest.mark.parametrize(("filename", "before", "after"), [
+    ("second.xml", "</xbrl>", ""),
+    ("second.htm", "Total revenues", "Missing row"),
+    ("amendment.htm", "unchanged", "revised"),
+])
+def test_incomplete_reviewed_evidence_never_becomes_selectable(
+    manifest, archive, revise, filename, before, after
+):
+    revise(filename, before, after)
+    with pytest.raises(InvalidSet):
+        import_set(manifest, archive)
+    assert not (archive / "sets/example-02.json").exists()

@@ -100,6 +100,21 @@ def test_filing_selection_is_explicit(client):
     assert default.json()["answer"]["metrics"]["fy2_pct"] == "20.0"
 
 
+def test_withdrawal_replay_still_checks_eligible_originals(amend_manifest, imported, tmp_path):
+    amend_manifest(lambda data: data["filings"][2].update(scope="withdrawal"))
+    store = imported()
+    first = store.load("example-02").filings[0]
+    with TestClient(create_app(tmp_path / "db", FIXTURE, archive_root=store.root,
+                               filing_set_id="example-02")) as app:
+        run = app.post("/runs", json=QUESTION).json()
+        assert run["answer"]["status"] == "blocked"
+        blob = store.root / "blobs" / first.documents["instance"].sha256
+        blob.write_bytes(b"changed")
+        replay = app.post(f"/runs/{run['run_id']}/replay")
+        assert replay.status_code == 409
+        assert "metrics" not in replay.text
+
+
 def test_m01_history_and_filing_feedback_are_independent(client, tmp_path):
     old, receipt = json.loads((Path(__file__).parent / "fixtures/m01-run.json").read_text())
     with Journal(tmp_path / "runs.sqlite3").connect() as db:

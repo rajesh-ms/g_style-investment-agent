@@ -6,9 +6,9 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from lxml import etree, html
-
-from .models import SET_ID, Filing, InvalidSet, ReviewedSet, parse_manifest
+from .documents import html_tree, reviewed_note, text
+from .facts import resolve_annual
+from .models import SET_ID, AnnualFiling, Filing, InvalidSet, ReviewedSet, parse_manifest
 
 
 def _child(root: Path, name: str) -> Path:
@@ -39,20 +39,6 @@ def _publish(path: Path, payload: bytes):
             raise InvalidSet("Existing archive record differs; use a new set ID")
     finally:
         Path(temp.name).unlink()
-
-
-def html_tree(data: bytes):
-    try:
-        root = html.fromstring(data, parser=html.HTMLParser(no_network=True))
-    except (etree.ParserError, etree.XMLSyntaxError) as exc:
-        raise InvalidSet("Unreadable document") from exc
-    for node in root.xpath("//script|//style|//noscript|//template"):
-        node.drop_tree()
-    return root
-
-
-def text(node) -> str:
-    return " ".join(node.text_content().split())
 
 
 def validate_index(filing: Filing, data: bytes):
@@ -124,6 +110,10 @@ def import_set(manifest_path: Path, archive_root: Path) -> str:
             if role == "index":
                 validate_index(filing, data)
             blobs[doc.sha256] = data
+        if isinstance(filing, AnnualFiling):
+            resolve_annual(filing, blobs[filing.documents["instance"].sha256], blobs[filing.primary_hash])
+        else:
+            reviewed_note(filing, blobs[filing.primary_hash])
     try:
         for digest, payload in blobs.items():
             _publish(store._blob(digest), payload)

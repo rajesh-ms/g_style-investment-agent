@@ -4,8 +4,9 @@ from dataclasses import dataclass
 
 from ..margins import Source, metrics
 from ..verification import ABSTENTIONS, BLOCKED, Answer
-from .archive import FilingArchive, html_tree, text, validate_index
-from .facts import FilingFact, InvalidEvidence, read_annual, verify_fact
+from .archive import FilingArchive, validate_index
+from .documents import InvalidEvidence, reviewed_note
+from .facts import FilingFact, resolve_annual, verify_fact
 from .models import Amendment, AnnualFiling
 from .snapshot import FilingSnapshot, available_at
 
@@ -45,8 +46,11 @@ def evaluate_filing(archive: FilingArchive, snapshot: FilingSnapshot) -> FilingR
     def abstain(reason: str) -> FilingResult:
         return FilingResult(Answer("abstained", reason, ABSTENTIONS[reason]), (), metadata)
 
+    # Check *all* eligible bytes before a withdrawal or other early verdict.
+    blobs = {doc.sha256: archive.read_blob(doc.sha256)
+             for report in snapshot.filings for doc in report.documents.values()}
     for report in snapshot.filings:
-        validate_index(report, archive.read_blob(report.documents["index"].sha256))
+        validate_index(report, blobs[report.documents["index"].sha256])
         documents.append({
             "accession": report.accession, "form": report.form, "period_end": report.period_end.isoformat(),
             "filed": report.filed.isoformat(), "accepted": report.accepted.isoformat(),
@@ -57,11 +61,13 @@ def evaluate_filing(archive: FilingArchive, snapshot: FilingSnapshot) -> FilingR
     for event in snapshot.filings:
         if not isinstance(event, Amendment):
             continue
-        primary = html_tree(archive.read_blob(event.primary_hash))
         targets = [f for f in snapshot.filings if isinstance(f, AnnualFiling)
                    and f.accession == event.original and f.period_end == event.period_end]
-        passage = " ".join(event.note.split())
-        if len(targets) != 1 or text(primary).count(passage) != 1:
+        try:
+            passage = reviewed_note(event, blobs[event.primary_hash])
+        except InvalidEvidence:
+            return FilingResult(BLOCKED, (), metadata)
+        if len(targets) != 1:
             return FilingResult(BLOCKED, (), metadata)
         metadata["events"].append({
             "accession": event.accession, "original": event.original, "scope": event.scope,
@@ -79,7 +85,8 @@ def evaluate_filing(archive: FilingArchive, snapshot: FilingSnapshot) -> FilingR
         for report in snapshot.filings:
             if not isinstance(report, AnnualFiling):
                 continue
-            facts = read_annual(archive, report)
+            facts = resolve_annual(report, blobs[report.documents["instance"].sha256],
+                                   blobs[report.primary_hash])
             for fact in (facts.revenue, facts.operating_income):
                 verify_fact(archive, fact)
             period = "FY1" if report.period_end == snapshot.periods[0] else "FY2"

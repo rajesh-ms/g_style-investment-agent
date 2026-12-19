@@ -43,15 +43,25 @@ def test_future_amendment_cannot_change_earlier_run(imported, revise, manifest, 
     assert snapshot(a, "2025-06-01T12:00:00Z") != snapshot(b, "2025-06-01T12:00:00Z")
 
 
-@pytest.mark.parametrize(("value", "verdict"), [("0", "abstained"), ("126", "blocked")])
-def test_unusable_revenue(imported, revise, amend_manifest, value, verdict):
-    revise("second.xml", ">125000000<", f">{int(value) * 1000000}<")
-    if value == "0":
-        revise("second.htm", ">125<", ">0<")
-        amend_manifest(lambda data: data["filings"][1]["statement"]["revenue"].update(usd="0"))
+def test_zero_revenue_abstains(imported, revise, amend_manifest):
+    revise("second.xml", ">125000000<", ">0<")
+    revise("second.htm", ">125<", ">0<")
+    amend_manifest(lambda data: data["filings"][1]["statement"]["revenue"].update(usd="0"))
     store = imported()
     result = evaluate_filing(store, snapshot(store, "2025-02-16T00:00:00Z"))
-    assert result.answer.status == verdict
+    assert result.answer.status == "abstained"
+    assert result.answer.metrics is None and not result.inputs
+
+
+def test_inconsistent_snapshot_mapping_blocks(imported):
+    store = imported()
+    saved = snapshot(store, "2025-02-16T00:00:00Z")
+    first, second = saved.filings
+    wrong_cell = second.statement.revenue.model_copy(update={"usd": "126000000"})
+    wrong_statement = second.statement.model_copy(update={"revenue": wrong_cell})
+    bad = second.model_copy(update={"statement": wrong_statement})
+    result = evaluate_filing(store, saved.model_copy(update={"filings": (first, bad)}))
+    assert result.answer.status == "blocked"
     assert result.answer.metrics is None and not result.inputs
 
 
@@ -86,9 +96,11 @@ def test_amendment_boundary(imported, amend_manifest, scope):
         assert not after.answer.metrics and not after.inputs
 
 
-def test_amendment_requires_reviewed_note(imported, amend_manifest):
-    amend_manifest(lambda data: data["filings"][2].update(note="An unsupported passage."))
+def test_amendment_requires_reviewed_note(imported):
     store = imported()
-    result = evaluate_filing(store, snapshot(store, "2025-05-03T05:00:00Z"))
+    saved = snapshot(store, "2025-05-03T05:00:00Z")
+    first, second, event = saved.filings
+    bad = event.model_copy(update={"note": "An unsupported passage."})
+    result = evaluate_filing(store, saved.model_copy(update={"filings": (first, second, bad)}))
     assert result.answer.status == "blocked"
     assert not result.inputs and not result.filing["events"]

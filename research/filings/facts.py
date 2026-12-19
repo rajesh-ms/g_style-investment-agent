@@ -4,11 +4,15 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, localcontext
+from typing import TYPE_CHECKING
 
 from lxml import etree
 
-from .archive import FilingArchive, html_tree, text
+from .documents import InvalidEvidence, html_tree, text
 from .models import AnnualFiling, Cell
+
+if TYPE_CHECKING:
+    from .archive import FilingArchive
 
 
 X = "{http://www.xbrl.org/2003/instance}"
@@ -18,10 +22,6 @@ CONCEPTS = {
                 "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"},
     "operating_income": {"OperatingIncomeLoss"},
 }
-
-
-class InvalidEvidence(ValueError):
-    """The archived documents do not substantiate the proposed fact."""
 
 
 @dataclass(frozen=True)
@@ -68,6 +68,13 @@ def _annual_contexts(root, filing: AnnualFiling) -> set[str]:
         if not identifier or identifier in seen:
             raise InvalidEvidence("Ambiguous context")
         seen.add(identifier)
+        if (len(context.findall(X + "entity")) != 1
+                or len(context.findall(f"{X}entity/{X}identifier")) != 1
+                or len(context.findall(X + "period")) != 1):
+            raise InvalidEvidence("Ambiguous entity or period")
+        period = context.find(X + "period")
+        if [child.tag for child in period if isinstance(child.tag, str)] != [X + "startDate", X + "endDate"]:
+            continue
         entity = context.find(f"{X}entity/{X}identifier")
         if (
             entity is not None
@@ -144,9 +151,9 @@ def _resolve(root, primary, filing: AnnualFiling, contexts: set[str], field: str
     return FilingFact(filing, field, cell.concept, context, "USD", amount, locator)
 
 
-def read_annual(archive: FilingArchive, filing: AnnualFiling) -> AnnualFacts:
-    root = _instance(archive.read_blob(filing.documents["instance"].sha256))
-    primary = html_tree(archive.read_blob(filing.primary_hash))
+def resolve_annual(filing: AnnualFiling, instance_bytes: bytes, primary_bytes: bytes) -> AnnualFacts:
+    root = _instance(instance_bytes)
+    primary = html_tree(primary_bytes)
     contexts = _annual_contexts(root, filing)
     return AnnualFacts(
         _resolve(root, primary, filing, contexts, "revenue"),
@@ -154,7 +161,14 @@ def read_annual(archive: FilingArchive, filing: AnnualFiling) -> AnnualFacts:
     )
 
 
-def verify_fact(archive: FilingArchive, fact: FilingFact) -> None:
+def read_annual(archive: "FilingArchive", filing: AnnualFiling) -> AnnualFacts:
+    return resolve_annual(
+        filing, archive.read_blob(filing.documents["instance"].sha256),
+        archive.read_blob(filing.primary_hash),
+    )
+
+
+def verify_fact(archive: "FilingArchive", fact: FilingFact) -> None:
     if fact.field not in CONCEPTS:
         raise InvalidEvidence("Unknown field")
     resolved = read_annual(archive, fact.filing)

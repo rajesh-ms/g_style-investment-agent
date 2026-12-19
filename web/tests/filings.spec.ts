@@ -98,3 +98,25 @@ test("archived filings: retry feedback once and switch back without stale number
   await expect(page.getByText(/12\.0%|EXAMPLE-02|1 receipt/)).toHaveCount(0);
   await expect(page.getByText("Synthetic demo", { exact: true })).toBeVisible();
 });
+
+test("archived filings: failed reopen requires an explicit source choice", async ({ page }) => {
+  await page.route("**/api/runs/unverified", route => route.fulfill({ status: 409 }));
+  await page.goto("/?run=unverified");
+  await expect(page.getByText("Replay could not be verified.")).toBeVisible();
+  await expect(page.getByText("EXAMPLE-01")).toHaveCount(0);
+  await expect(page.getByText("Synthetic demo")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Ask", exact: true })).toBeDisabled();
+  await page.getByRole("combobox", { name: "Source" }).selectOption("example-02");
+  await ask(page, "2025-05-03T05:00:00");
+  await expect(page.getByText("12.0%")).toBeVisible();
+});
+
+test("archived filings: cutoff edits clear the old comparison and note immediately", async ({ page }) => {
+  await selectArchive(page);
+  await ask(page, "2025-05-03T05:00:00");
+  await page.getByRole("button", { name: "Inspect filings" }).click();
+  await expect(page.getByText(/governance disclosures only/)).toBeVisible();
+  await page.getByLabel("Decision time (UTC)").fill("2025-02-15T04:59:59");
+  await expect(page.getByText(/governance disclosures only|12\.0%/)).toHaveCount(0);
+  await expect(page).not.toHaveURL(/\?run=/);
+});

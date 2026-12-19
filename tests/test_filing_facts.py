@@ -25,6 +25,10 @@ def test_annual_facts_use_consolidated_context(imported):
     ("second.xml", 'contextRef="annual"', 'contextRef="segment"'),
     ("second.xml", 'contextRef="annual"', 'contextRef="prior"'),
     ("second.xml", "2024-01-01", "2024-10-01"),
+    ("second.xml", "</identifier></entity>", '</identifier><identifier scheme="http://www.sec.gov/CIK">1</identifier></entity>'),
+    ("second.xml", "</endDate>", "</endDate><instant>2024-12-31</instant>"),
+    ("second.xml", "</endDate>", "</endDate><endDate>2024-03-31</endDate>"),
+    ("second.xml", "</period>", "</period><period><instant>2024-01-01</instant></period>"),
     ("second.xml", "OperatingIncomeLoss", "NetIncomeLoss"),
     ("second.xml", "</xbrl>", '<g:Revenues contextRef="annual" unitRef="dollars">1</g:Revenues></xbrl>'),
     ("second.xml", "iso:USD", "iso:EUR"),
@@ -38,16 +42,14 @@ def test_annual_facts_use_consolidated_context(imported):
 ])
 def test_invalid_fact_is_not_publishable(imported, revise, filename, before, after):
     revise(filename, before, after)
-    store = imported()
     with pytest.raises(InvalidEvidence):
-        read_annual(store, store.load("example-02").filings[1])
+        imported()
 
 
 def test_wrong_statement_scale(imported, amend_manifest):
     amend_manifest(lambda data: data["filings"][1]["statement"].update(scale=1000))
-    store = imported()
     with pytest.raises(InvalidEvidence):
-        read_annual(store, store.load("example-02").filings[1])
+        imported()
 
 
 def test_statement_loss_and_separators(imported, amend_manifest, revise):

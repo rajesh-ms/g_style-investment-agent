@@ -53,7 +53,7 @@ export default function ResearchDesk() {
   const [hasDraft, setHasDraft] = useState(false);
   const [catalog, setCatalog] = useState<FilingSet[]>([]);
   const [catalogError, setCatalogError] = useState(false);
-  const [source, setSource] = useState("");
+  const [source, setSource] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const selected = catalog.find(item => item.set_id === source);
   const archived = run?.filing ?? selected;
@@ -76,6 +76,8 @@ export default function ResearchDesk() {
       } else if (saved.status === "rejected") {
         setMessage(saved.reason.status === 409 ? "Replay could not be verified." :
           "Could not open this run. Check the link and the local server.");
+      } else if (sets.status === "fulfilled") {
+        setSource("");
       }
       setLoading(false);
       setPending(false);
@@ -94,7 +96,7 @@ export default function ResearchDesk() {
 
   async function ask(event: FormEvent) {
     event.preventDefault();
-    if (pending || unavailable || catalogError || !clearAnswer()) return;
+    if (pending || source === null || unavailable || catalogError || !clearAnswer()) return;
     if (!/^how did operating margin change\s*\??$/i.test(question.trim().replace(/\s+/g, " "))) {
       setMessage("This demo supports operating margin only.");
       return;
@@ -126,13 +128,14 @@ export default function ResearchDesk() {
             </svg>
             G-Style Research
           </div>
-          <span className="demo">{loading ? "Opening…" : archived ? "Historical reconstruction" : "Synthetic demo"}</span>
+          <span className="demo">{loading ? "Opening…" : source === null ? "No source selected" :
+            archived ? "Historical reconstruction" : "Synthetic demo"}</span>
         </div>
       </header>
       <main className="wrap">
         <div className="row title">
           <h1>Research desk</h1>
-          {!loading && <span className="issuer">Issuer <strong>{archived?.issuer ?? "EXAMPLE-01"}</strong></span>}
+          {source !== null && <span className="issuer">Issuer <strong>{archived?.issuer ?? "EXAMPLE-01"}</strong></span>}
         </div>
         <form className="composer" onSubmit={ask}>
           <label htmlFor="question">Research question</label>
@@ -140,19 +143,22 @@ export default function ResearchDesk() {
             required disabled={pending} autoComplete="off" />
           <div className="row controls">
             {catalog.length > 0 && <label>Source
-              <select value={source} disabled={pending} onChange={e => {
+              <select value={source ?? "_choose"} disabled={pending} onChange={e => {
                 if (clearAnswer()) setSource(e.target.value);
               }}>
+                {source === null && <option disabled value="_choose">Choose a source</option>}
                 <option value="">Sample reports</option>
-                {unavailable && <option disabled value={source}>Saved archive</option>}
+                {unavailable && source && <option disabled value={source}>Saved archive</option>}
                 {catalog.map(item => <option key={item.set_id} value={item.set_id}>Archived filings</option>)}
               </select>
             </label>}
             <label>Decision time (UTC)
               <input type="datetime-local" step="1" required value={cutoff}
-                onChange={e => setCutoff(e.target.value)} disabled={pending} />
+                onChange={e => {
+                  if (!run || clearAnswer()) setCutoff(e.target.value);
+                }} disabled={pending || unavailable} />
             </label>
-            <button className="primary" disabled={pending || catalogError || unavailable || !question.trim()}>
+            <button className="primary" disabled={pending || source === null || catalogError || unavailable || !question.trim()}>
               {pending ? "Opening…" : "Ask"}
               <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
                 <path d="M3 10h14m-6-6 6 6-6 6" />
@@ -162,6 +168,8 @@ export default function ResearchDesk() {
         </form>
         <div aria-live="polite" aria-busy={pending}>
           {catalogError && <p role="alert">Could not load the filing catalog. Check the archive and reload.</p>}
+          {!loading && source === null && !catalogError && !catalog.length &&
+            <button className="link" onClick={() => { clearAnswer(); setSource(""); }}>Use sample reports</button>}
           {unavailable && !catalogError && <p>This saved archive is no longer enabled for new runs.
             <button className="link" onClick={() => { if (clearAnswer()) setSource(""); }}>Return to sample reports</button>
           </p>}
@@ -178,7 +186,7 @@ export default function ResearchDesk() {
             )}
           </section>
         )}
-        <footer>{archived ? "Archived evidence" : "Fictional issuer"} · Local research only</footer>
+        <footer>{source !== null && (archived ? "Archived evidence · " : "Fictional issuer · ")}Local research only</footer>
       </main>
     </>
   );

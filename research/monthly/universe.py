@@ -26,7 +26,7 @@ def _month(d: date, offset: int) -> date:
     return date(d.year + years, month + 1, 1)
 
 
-def _cutoff(d):
+def session_cutoff(d):
     return datetime.combine(d, time(18), _ny).astimezone(UTC)
 
 
@@ -42,7 +42,7 @@ def window(cut: str) -> dict:
     first, after = _month(d, 1), _month(d, 2)
     days = list(sessions(first, after + timedelta(days=6)))
     end = next(s for s in days if s >= after.isoformat())
-    return dict(cut=cut, cutoff=utc(_cutoff(d)), first=days[0], end=end, days=days[:days.index(end) + 1])
+    return dict(cut=cut, cutoff=utc(session_cutoff(d)), first=days[0], end=end, days=days[:days.index(end) + 1])
 
 
 def _text(value):
@@ -205,7 +205,7 @@ class Market:
         return {s: self._session_bars(s, cutoff) for s in sessions(day(first), day(end))}
 
     def execution_bars(self, snapshot: dict) -> dict:
-        return {s: self._session_bars(s, _cutoff(day(s))) for s in snapshot["days"]}
+        return {s: self._session_bars(s, session_cutoff(day(s))) for s in snapshot["days"]}
 
     def _links(self, cut, cutoff, anchor):
         for key, changes in sorted(self._listings.items()):
@@ -223,7 +223,7 @@ class Market:
 
     def liquidity(self, cut: str) -> dict[str, float]:
         d = _month_end(cut)
-        cutoff = _cutoff(d)
+        cutoff = session_cutoff(d)
         dates = []
         while len(dates) < 60:
             if close(d):
@@ -283,12 +283,16 @@ class Market:
         result["digest"] = fingerprint(result)
         return result
 
-    def outcome(self, snapshot: dict, through: str | None = None) -> dict:
+    def outcome(self, snapshot: dict, through: str | None = None, *, captured=None, correction=False) -> dict:
         cutoff = None if through is None else _instant(through)
         receipts = []
 
         def mark(s, key):
-            row = self._visible(self._bars.get(s, {}).get(key), cutoff)
+            # Only a revision of a witnessed observation can correct a paper outcome.
+            if captured is not None and (not correction or key not in captured[s]):
+                row = captured[s].get(key)
+            else:
+                row = self._visible(self._bars.get(s, {}).get(key), cutoff)
             if row:
                 receipts.append(_instant(row["retrieved_at"]))
             return row

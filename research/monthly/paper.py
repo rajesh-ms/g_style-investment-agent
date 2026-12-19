@@ -7,7 +7,7 @@ from ..market_calendar import day
 from ..market_review import instant
 from ..studies import fingerprint
 from . import execution, metrics, study
-from .universe import Market
+from .universe import Market, session_cutoff
 
 
 def _opening(session):
@@ -19,7 +19,7 @@ def check_window(dates, now):
         raise ValueError("Outside the paper registration window.")
 
 
-def _carry(previous, market, dates, policy):
+def _carry(previous, market, dates, policy, captures):
     prior = previous["result"]
     month, = prior["months"]
     if month["end"] != dates["first"] or prior["policy"] != policy:
@@ -27,6 +27,8 @@ def _carry(previous, market, dates, policy):
     if market.snapshot(month["cut"], policy["size"])["digest"] != month["digest"]:
         raise ValueError("Previous decision inputs changed.")
     bars = market.execution_bars(month)
+    del bars[month["end"]]
+    sources = _check_captures(bars, captures, previous["mode"] == "simulated") if month["mode"] == "as_of" else {}
     states, history = {}, {}
     for name, state in prior["states"].items():
         path = execution.execute(state, month, month["targets"][name], bars)
@@ -35,7 +37,7 @@ def _carry(previous, market, dates, policy):
         states[name] = path["state"]
         path.update(cut=month["cut"], regime=month["regime"], index_return=None)
         history[name] = [*prior.get("history", {}).get(name, []), path]
-    return states, history, _execution_digest(month, bars)
+    return states, history, _execution_digest(month, bars), sources
 
 
 def _execution_digest(month, bars):
@@ -43,7 +45,7 @@ def _execution_digest(month, bars):
     return fingerprint({s: {key: row["digest"] for key, row in bars[s].items()} for s in month["days"][:-1]})
 
 
-def freeze(data, dates, size, top, previous, candidate):
+def freeze(data, dates, size, top, previous, candidate, *, captures=()):
     if data["mode"] == "reconstruction" or not data["inactive_covered"]:
         raise ValueError("Paper registration needs reviewed dated evidence and inactive coverage.")
     study.check_sizes(size, top, data["mode"])
@@ -68,34 +70,37 @@ def freeze(data, dates, size, top, previous, candidate):
     if snapshot["complete"] and any(not v for v in month["targets"].values()):
         raise ValueError("Missing training evidence for the registered model.")
     if previous:
-        states, paths, carried = _carry(previous, market, dates, policy)
+        states, paths, carried, sources = _carry(previous, market, dates, policy, captures)
     else:
-        states, paths, carried = {n: execution.initial() for n in month["targets"]}, {}, None
+        states = {n: execution.initial() for n in month["targets"]}
+        paths, carried, sources = {}, None, {}
     intents = {n: execution.intent(states[n], month, targets) for n, targets in month["targets"].items()}
     return dict(source=study.source(data), policy=policy, months=[month],
                 accounts={}, intents=intents, states=states, complete=False, history=paths,
-                carried_digest=carried,
+                carried_digest=carried, daily_sources=sources,
                 decision=dict(verdict="pending", reason="Awaiting the complete paper observation period."))
 
 
 def _check_captures(bars, captures, simulated):
-    witnessed = set()
+    witnessed = {}
     for entry in captures:
         request = entry["request"]
         if (entry["action"] != "monthly:import" or entry["status"] != "completed"
                 or request.get("simulated") != simulated or not request.get("daily_digest")):
             continue
         session = request["through"]
-        cutoff = datetime.combine(day(session), time(18), ZoneInfo("America/New_York"))
-        if instant(entry["finished_at"]) <= cutoff:
-            witnessed.add((session, request["daily_digest"]))
+        if instant(entry["finished_at"]) <= session_cutoff(day(session)):
+            witnessed.setdefault((session, request["daily_digest"]), entry["dataset_id"])
+    sources = {}
     for date, rows in bars.items():
         digest = fingerprint({key: r["digest"] for key, r in rows.items()})
         if (date, digest) not in witnessed:
             raise ValueError("Missing contemporaneous local capture of execution evidence.")
+        sources[date] = witnessed[date, digest]
+    return sources
 
 
-def settle(data, registration, now, successor=None, *, captures=()):
+def settle(data, registration, now, successor=None, *, captures, correction, history):
     prior = registration["result"]
     month, = prior["months"]
     policy = prior["policy"]
@@ -108,10 +113,11 @@ def settle(data, registration, now, successor=None, *, captures=()):
         raise ValueError("Settlement does not match the decision snapshot.")
     if now < _opening(month["end"]):
         raise ValueError("The exit auction is pending.")
-    outcome = market.outcome(month)
     bars = market.execution_bars(month)
+    sources = {}
     if data["mode"] == "as_of":
-        _check_captures(bars, captures, registration["mode"] == "simulated")
+        sources = _check_captures(bars, captures, registration["mode"] == "simulated")
+    outcome = market.outcome(month, captured=bars if data["mode"] == "as_of" else None, correction=correction)
     if successor and successor["result"]["carried_digest"] != _execution_digest(month, bars):
         raise ValueError("The submitted execution differs from the carried paper account.")
     accounts = {}
@@ -119,11 +125,15 @@ def settle(data, registration, now, successor=None, *, captures=()):
         if execution.intent(state, month, month["targets"][name]) != prior["intents"][name]:
             raise ValueError("The registered orders changed.")
         period = study.period(state, month, name, bars, outcome, policy["top"])
-        periods = [*prior["history"].get(name, []), period]
+        periods = []
+        for carried in prior["history"].get(name, []):
+            settled = history.get(carried["cut"])
+            periods.append(settled["result"]["accounts"][name]["periods"][-1] if settled else carried)
+        periods.append(period)
         accounts[name] = dict(periods=periods, summary=metrics.summary(periods),
                               latest=metrics.summary([period], starting_equity=prior["intents"][name]["equity"]))
     complete = all(a["periods"][-1]["complete"] for a in accounts.values())
     return dict(source=study.source(data), policy=policy, months=[dict(month, outcome=outcome)],
-                accounts=accounts, complete=complete, intents=prior["intents"],
+                accounts=accounts, complete=complete, intents=prior["intents"], daily_sources=sources,
                 decision=dict(verdict="observed" if complete else "incomplete",
                               reason="Paper observation only." if complete else "Unresolved group evidence."))

@@ -1,8 +1,9 @@
 from datetime import datetime
+from itertools import groupby
 
 import pytest
 
-from research.journal import Journal
+from research.journal import IntegrityError, Journal
 from research.monthly import Desk, example
 from research.studies import fingerprint
 
@@ -127,8 +128,6 @@ def test_settlement_cannot_replace_the_execution_already_carried_into_next_month
 
 
 def test_second_paper_month_preserves_the_entire_risk_path_and_ancestor_sources(rehearsal):
-    from research.journal import IntegrityError
-
     now, desk, data, key = rehearsal
     first = desk.register(key, "2022-01-31", size=4, top=2)
     now[0] = datetime.fromisoformat("2022-02-28T23:00:00Z")
@@ -144,9 +143,35 @@ def test_second_paper_month_preserves_the_entire_risk_path_and_ancestor_sources(
         desk.read(result["id"])
 
 
-def test_loss_of_parent_archive_prevents_replay_even_if_child_data_is_valid(rehearsal):
-    from research.journal import IntegrityError
+def test_cumulative_ranking_and_beta_include_settled_months_without_changing_intent(rehearsal):
+    now, desk, data, key = rehearsal
+    first = desk.register(key, "2022-01-31", size=4, top=2)
+    now[0] = datetime.fromisoformat("2022-02-28T23:00:00Z")
+    second = desk.register(desk.ingest(through(data, "2022-02-28")), "2022-02-28",
+                           previous=first["id"], size=4, top=2)
+    now[0] = datetime.fromisoformat("2022-03-01T23:00:00Z")
+    original = desk.settle(first["id"], desk.ingest(through(data, "2022-03-01")))
+    now[0] = datetime.fromisoformat("2022-04-01T22:00:00Z")
+    final = desk.ingest(through(data, "2022-04-01"))
+    archive = desk.root / f"{original['dataset_id']}.json"
+    raw = archive.read_bytes()
+    archive.unlink()
+    with pytest.raises(IntegrityError):
+        desk.settle(second["id"], final)
+    archive.write_bytes(raw)
+    saved = desk.settle(second["id"], final)
+    account = saved["result"]["accounts"]["momentum"]
+    assert account["periods"][0] == original["result"]["accounts"]["momentum"]["periods"][0]
+    assert account["summary"]["coverage"] == 1
+    assert account["summary"]["mean_rho"] is not None
+    assert account["summary"]["beta"] is not None
+    assert desk.read(second["id"]) == second
+    archive.unlink()
+    with pytest.raises(IntegrityError):
+        desk.read(saved["id"])
 
+
+def test_loss_of_parent_archive_prevents_replay_even_if_child_data_is_valid(rehearsal):
     now, desk, data, key = rehearsal
     first = desk.register(key, "2022-01-31", size=4, top=2)
     now[0] = datetime.fromisoformat("2022-03-01T23:00:00Z")
@@ -174,3 +199,94 @@ def test_backfilled_daily_prices_cannot_be_called_observed(rehearsal):
     retrospective = desk.ingest(through(market, "2022-03-01"))
     with pytest.raises(ValueError, match="capture"):
         desk.settle(first["id"], retrospective)
+
+
+def test_backfilled_daily_prices_cannot_fund_a_successor(rehearsal):
+    now, desk, _, _ = rehearsal
+    market = dict(example.dataset(500, 1), mode="as_of")
+    first = desk.register(desk.ingest(through(market, "2022-01-31")), "2022-01-31")
+    now[0] = datetime.fromisoformat("2022-02-28T23:00:00Z")
+    cumulative = desk.ingest(through(market, "2022-02-28"))
+    with pytest.raises(ValueError, match="capture"):
+        desk.register(cumulative, "2022-02-28", previous=first["id"])
+
+
+def capture_month(now, desk, market):
+    first = desk.register(desk.ingest(through(market, "2022-01-31")), "2022-01-31")
+    keys = []
+    for day, rows in groupby(market["bars"], key=lambda r: r["session"]):
+        if "2022-02-01" <= day <= "2022-03-01":
+            now[0] = datetime.fromisoformat(day + "T22:00:00Z")
+            keys.append(desk.ingest(dict(market, listings=[], bars=list(rows))))
+    now[0] = datetime.fromisoformat("2022-03-02T22:00:00Z")
+    return first, keys
+
+
+def test_late_exit_price_does_not_complete_an_unwitnessed_outcome(rehearsal):
+    now, desk, data, _ = rehearsal
+    market = dict(through(data, "2022-03-01"), mode="as_of")
+    late = next(b for b in market["bars"] if b["session"] == "2022-03-01" and b["id"] == "DEMO-0001")
+    market["bars"].remove(late)
+    first, _ = capture_month(now, desk, market)
+    late["retrieved_at"] = "2022-03-02T15:00:00Z"
+    del late["digest"]
+    market["bars"].append(dict(late, digest=fingerprint(late)))
+    saved = desk.settle(first["id"], desk.ingest(market))
+    outcome = saved["result"]["months"][0]["outcome"]
+    assert outcome["missing"] == ["DEMO-0001"]
+    assert len(outcome["returns"]) == 3
+
+
+def test_late_revision_of_a_captured_exit_only_changes_a_linked_correction(rehearsal):
+    now, desk, data, _ = rehearsal
+    market = dict(through(data, "2022-03-01"), mode="as_of")
+    first, _ = capture_month(now, desk, market)
+    old = next(b for b in market["bars"] if b["session"] == "2022-03-01" and b["id"] == "DEMO-0001")
+    revision = dict(old, revision=2, open=60, supersedes=old["digest"],
+                    available_at="2022-03-02T15:00:00Z", retrieved_at="2022-03-02T15:00:00Z")
+    del revision["digest"]
+    market["bars"].append(dict(revision, digest=fingerprint(revision)))
+    key = desk.ingest(market)
+    saved = desk.settle(first["id"], key)
+    corrected = desk.settle(saved["id"], key, correction=True)
+    entry = next(b["open"] for b in market["bars"] if b["session"] == "2022-02-01" and b["id"] == old["id"])
+    for record, price in [(saved, old["open"]), (corrected, 60)]:
+        outcome = desk.read(record["id"])["result"]["months"][0]["outcome"]
+        assert outcome["returns"][old["id"]] == pytest.approx(price / entry - 1)
+
+
+def test_daily_archive_required_for_new_and_saved_paper_results(rehearsal):
+    now, desk, data, _ = rehearsal
+    market = dict(through(data, "2022-03-01"), mode="as_of")
+    first, daily = capture_month(now, desk, market)
+    key = desk.ingest(market)
+    source = desk.root / f"{daily[2]}.json"
+    raw = source.read_bytes()
+    source.unlink()
+    with pytest.raises(IntegrityError):
+        desk.settle(first["id"], key)
+    source.write_bytes(raw)
+    saved = desk.settle(first["id"], key)
+    source.write_bytes(b"{}")
+    with pytest.raises(IntegrityError):
+        desk.read(saved["id"])
+
+
+@pytest.mark.parametrize("action", ["register", "settle"])
+def test_prior_execution_rules_are_read_only(rehearsal, monkeypatch, action):
+    from research.monthly import study
+
+    now, desk, data, key = rehearsal
+    old_rules = dict(study.rules(), version=1)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(study, "rules", lambda: old_rules)
+        first = desk.register(key, "2022-01-31", size=4, top=2)
+    assert desk.read(first["id"]) == first
+    session = "2022-02-28" if action == "register" else "2022-03-01"
+    now[0] = datetime.fromisoformat(session + "T23:00:00Z")
+    later = desk.ingest(through(data, session))
+    with pytest.raises(ValueError, match="rules"):
+        if action == "register":
+            desk.register(later, session, previous=first["id"], size=4, top=2)
+        else:
+            desk.settle(first["id"], later)

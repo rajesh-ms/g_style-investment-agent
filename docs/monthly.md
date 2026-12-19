@@ -20,7 +20,7 @@ python -m research.monthly read $saved.id
 
 Open **Monthly selection** on the desk or append the printed URL path to
 the local web address. The read-only page shows trial history, the decision,
-daily equity and exact values, rankings, exclusions, actual fills, estimated
+daily equity and exact values, rankings, exclusions, simulated fills, estimated
 costs, confidence intervals and stress checks. Change the month and ranking
 model to inspect a selection. A dash is unknown, not zero. Never interpret
 the invented price patterns or their returns as investment evidence.
@@ -38,6 +38,11 @@ Keep the journal together with the `monthly/<database-stem>/` directory
 beside it. Losing source bytes prevents verification. Files and observations
 are private: do not place them in tracked directories or publish screenshots
 of real studies.
+
+Monthly rules version 2 freezes each session's execution data at its
+own cutoff and uses current liquidity at liquidation. Version 1 reports
+remain readable. Do not continue, settle or evaluate an older study under
+the new rules. Start a separate study with fresh eligible dates.
 
 ## Bring reviewed data
 
@@ -121,14 +126,18 @@ python -m research.monthly correct $mark.id $revision.dataset_id
 ```
 
 Each registration and settlement export must contain the history needed
-to verify its original snapshot. Settlement also compares the execution
-tape against the next registration if one exists. The next account carries
-reconciled cash and shares through its decision close. A continuing account
-reports cumulative periods as well as a latest-period summary based on
-its actual starting equity. The old return label still needs the next
-opening price. A missed registration cannot be backdated.
-Unknown recoveries and incomplete
-observations remain visible. Corrections are linked records.
+to verify its original snapshot. To carry cash and shares forward, the
+journal must have a matching daily capture for every session through the
+decision close. The exit auction is still pending. Settlement checks that
+auction too, and compares the earlier sessions with the next registration
+if one exists. Keep every matched daily export for replay.
+
+A late first price stays missing. A later revision of a captured price
+can change a linked correction, never the original settlement or fills.
+Cumulative reports use original settlements in the same account chain for
+ranking and benchmark statistics. Pending months keep their account paths
+without inventing outcomes. The latest-period summary uses the actual
+starting equity. A missed registration cannot be backdated.
 
 ## Local verification · December 19, 2026
 
@@ -139,10 +148,11 @@ with the following **fictional** acceptance cases:
   27 locked months. All four accounts reconciled over 565 daily marks,
   including final liquidation. The three interval lengths and five stress
   diagnostics ran. The rehearsal was not eligible for promotion.
-- A simulated paper registration used separate daily imports for 20
-  sessions including the exit and resolved 500 observations. Clock
-  injection preserved its simulated status. Other checks rejected late
-  capture, changed carry, missing ancestor archives and reused dates.
+- Two simulated paper months resolved 500 observations each across 43
+  distinct daily captures. The shared exit and entry used the same session.
+  Reopening the second settlement verified cumulative ranking coverage,
+  beta and the unchanged registration. Tests rejected a backfilled carry,
+  missing daily archives and attempts to continue under changed rules.
 - The production desk loaded the saved study at widths of 320, 390 and
   1,280 pixels. It showed 27 month choices, 500 ranking rows and a working
   parent link. The browser suite also exercises incomplete and empty records.

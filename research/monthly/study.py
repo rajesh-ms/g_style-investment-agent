@@ -8,7 +8,7 @@ from .universe import Market, window
 
 
 def rules():
-    return dict(version=1, models=ranking.settings(), cash=100000, fee=1, slippage_bps=5,
+    return dict(version=2, models=ranking.settings(), cash=100000, fee=1, slippage_bps=5,
                 participation=.001, limit=1.01, shuffles=[11, 29, 47], blocks=[3, 6, 12],
                 resamples=10000, min_gain=.0005, extra_drawdown=.05, recovery_bounds=[0., 1.])
 

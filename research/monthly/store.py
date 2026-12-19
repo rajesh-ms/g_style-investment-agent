@@ -124,6 +124,8 @@ class Desk:
         if prior:
             if prior["action"] != "register" or prior["mode"] != mode or prior["status"] != "completed":
                 raise ValueError("Require the previous registration in this paper series.")
+            if prior["rules"] != request["rules"]:
+                raise ValueError("Cannot carry a paper account under changed rules.")
             request.update(parent_id=previous, parent_digest=prior["digest"])
         approved = self.read(candidate) if candidate else None
         if approved:
@@ -146,11 +148,15 @@ class Desk:
                         and e["status"] in {"running", "completed"}):
                     raise ValueError("Month already registered.")
 
-        return self._run(request, check, lambda: paper.freeze(data, dates, size, top, prior, approved),
+        def freeze():
+            captures = self.ledger.records().values() if prior else ()
+            return paper.freeze(data, dates, size, top, prior, approved, captures=captures)
+
+        return self._run(request, check, freeze,
                          lambda entries, now: paper.check_window(dates, now))
 
     def settle(self, parent_id, dataset_id, *, correction=False):
-        from . import paper
+        from . import paper, study
 
         parent = self.read(parent_id)
         if (parent["status"] != "completed" or
@@ -159,11 +165,25 @@ class Desk:
         registration = parent
         while registration["action"] != "register":
             registration = self.read(registration["parent_id"])
+        if registration["rules"] != study.rules():
+            raise ValueError("Cannot settle a paper account under changed rules.")
         if registration["mode"] == "forward" and self.simulated:
             raise ValueError("A simulated clock cannot resolve a forward study.")
         request = dict(action="monthly:correct" if correction else "monthly:settle",
                        dataset_id=dataset_id, mode=registration["mode"],
                        parent_id=parent_id, parent_digest=parent["digest"])
+        # Use original settlements in this chain, never an unrelated series or a later correction.
+        entries = self.ledger.records(detail=lambda e: e["action"] == "monthly:settle")
+        settled = {e["request"]["parent_id"]: e for e in entries.values()
+                   if e["action"] == "monthly:settle" and e["status"] == "completed"}
+        previous = registration["parent_id"]
+        history = {}
+        while previous:
+            prior = entries[previous]["request"]
+            if previous in settled:
+                history[prior["cut"]] = settled[previous]
+            previous = prior.get("parent_id")
+        request["settlements"] = {e["id"]: e["digest"] for e in history.values()}
 
         def check(entries, now):
             if any(e["action"] == request["action"] and e["request"].get("parent_id") == parent_id
@@ -175,7 +195,7 @@ class Desk:
                               and e["parent_id"] == registration["id"] and e["status"] == "completed"), None)
             result = paper.settle(self.data(dataset_id), registration, self.ledger.clock(),
                                   self.read(successor["id"]) if successor else None,
-                                  captures=self.ledger.records().values())
+                                  captures=entries.values(), correction=correction, history=history)
             if correction and all(result[k] == parent["result"][k] for k in ("months", "accounts")):
                 raise ValueError("A correction must change the observation.")
             return result
@@ -192,6 +212,8 @@ class Desk:
                 raise
             try:
                 result = compute()
+                if request.get("settlements") or result.get("daily_sources"):
+                    self._verify_sources(dict(id=key, request=request, dataset_id=request["dataset_id"], result=result))
                 self.ledger.finish(key, result, check=finish)
             except (KeyboardInterrupt, SystemExit):
                 self.ledger.finish(key, {"reason": "Monthly trial interrupted."}, "interrupted")
@@ -211,30 +233,40 @@ class Desk:
         return self._header(entry) | dict(digest=entry["digest"], result=entry.get("result", {}),
                                           rules=req.get("rules"))
 
+    def _verify_archive(self, key):
+        path = self.root / f"{key}.json"
+        try:
+            if not re.fullmatch("[0-9a-f]{64}", key) or path.is_symlink():
+                raise IntegrityError
+            with path.open("rb") as file:
+                if file_digest(file, "sha256").hexdigest() != key:
+                    raise IntegrityError
+        except OSError as exc:
+            raise IntegrityError from exc
+
     def _verify_sources(self, entry):
-        pending, checked = [entry], set()
-        entries = self.ledger.records()
+        pending, sources, visited = [entry], set(), set()
+        entries = self.ledger.records(detail=lambda e: e["action"] in {
+            "monthly:register", "monthly:settle", "monthly:correct"})
         while pending:
             current = pending.pop()
-            key = current["dataset_id"]
-            if key not in checked:
-                path = self.root / f"{key}.json"
-                try:
-                    if not re.fullmatch("[0-9a-f]{64}", key) or path.is_symlink():
-                        raise IntegrityError
-                    with path.open("rb") as file:
-                        if file_digest(file, "sha256").hexdigest() != key:
-                            raise IntegrityError
-                except OSError as exc:
-                    raise IntegrityError from exc
-                checked.add(key)
+            if current["id"] in visited:
+                continue
+            visited.add(current["id"])
+            sources.add(current["dataset_id"])
+            sources.update(current.get("result", {}).get("daily_sources", {}).values())
             req = current["request"]
+            links = dict(req.get("settlements", {}))
             for field, digest in (("parent_id", "parent_digest"), ("candidate", "candidate_digest")):
                 if req.get(field):
-                    source = entries.get(req[field])
-                    if not source or source["status"] != "completed" or source["digest"] != req.get(digest):
-                        raise IntegrityError
-                    pending.append(source)
+                    links[req[field]] = req.get(digest)
+            for identity, expected in links.items():
+                source = entries.get(identity)
+                if not source or source["status"] != "completed" or source["digest"] != expected:
+                    raise IntegrityError
+                pending.append(source)
+        for source in sources:
+            self._verify_archive(source)
 
     def _rejected(self, request):
         key = str(uuid4())

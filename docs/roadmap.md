@@ -2,10 +2,11 @@
 
 The plan starts with a reproducible answer, not fourteen integrations. Each row ends in an observable result. The IDs are planning references, not published issues. Dependencies are the minimum prerequisites, not a requirement to ship every preceding row.
 
-**December 19, 2026 · M01–M17 implemented and tested locally on `feat/research-workflows`.**
-The [desk checks](workflow-verification.md) and [Forecast Lab checks](forecast-verification.md)
-describe the evidence and its limits. This is local development evidence, not deployment approval,
-live performance or authorization to trade.
+**December 19, 2026 · M01–M23 implemented locally on `feat/research-workflows`.**
+See the [desk checks](workflow-verification.md), [Forecast Lab checks](forecast-verification.md)
+and [monthly rehearsals](monthly.md#local-verification--december-19-2026).
+The paper workflow has been tested with fictional observations. Genuine
+forward results still require future captures. No release or trading authority is implied.
 
 | ID | Outcome | Blocked by | Demo and acceptance check |
 | --- | --- | --- | --- |
@@ -74,4 +75,4 @@ Only the owner can approve a specific reviewed change.
 
 ## Decisions deliberately postponed
 
-Model access, source entitlements and exact operating costs need verification before real connections. Portfolio objectives, limits and trade rules must come from the owner; there are no default investment weights. Paper trading would require a separate design and approval. Live execution is outside this roadmap.
+Model access, source entitlements and exact operating costs need verification before real connections. Portfolio objectives, limits and trade rules must come from the owner; there are no default investment weights. M23 records simulated fills only. Broker-connected paper trading would require separate approval. Live execution is outside this roadmap.

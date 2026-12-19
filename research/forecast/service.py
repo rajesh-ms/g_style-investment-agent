@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from ..journal import IntegrityError, SubmissionConflict, canonical
 from ..studies import fingerprint
-from . import archive, dates, example, experiment, ledger, metrics, models, report, review, shadow
+from . import archive, dates, example, experiment, ledger, metrics, models, report, review, shadow, strategies
 
 
 _SETTLEMENTS = {"intake", "resolve", "correct"}
@@ -280,6 +280,10 @@ class Lab:
         spec = record["request"]
         if record["status"] != "completed":
             return {**record,"mode":"unavailable","request":spec.get("draft",spec)}
+        if record["action"] == "vectorbt":
+            parent = self.read(spec["parent_id"])
+            strategies.verify(self.root, record, parent)
+            return {**record, "mode": parent["mode"]}
         data = self.data(record["dataset_id"])
         result = record["result"]
         if record["dataset_id"] == "example" and spec["snapshot"] != fingerprint(data):
@@ -310,6 +314,8 @@ class Lab:
                 raise IntegrityError
         if report_only and record["action"] in _FORECASTS:
             report.annotate(result["cases"], data)
+            if record["action"] == "run" and (linked := strategies.linked_reports(self, record)):
+                record["strategy_reports"] = linked
         return {**record,"request":spec["draft"],"mode":result.get("cohort",data["mode"])}
 
     def reproduce(self, identity):

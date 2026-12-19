@@ -3,6 +3,7 @@ import { cohort, decisionTime, link, utc, type Case, type Evidence, type ReviewD
 import { ForecastChart } from "./ForecastChart";
 import { ForecastLearning } from "./ForecastLearning";
 import { ForecastScores } from "./ForecastScores";
+import { ForecastStrategies } from "./ForecastStrategies";
 import { ScrollRegion } from "./ForecastTable";
 import { modes } from "./ForecastReview";
 import styles from "./forecast.module.css";
@@ -75,10 +76,11 @@ export function ForecastRun({ run, busy, hasPreview, discard, preview }: Props) 
   }
 
   return <>
-    <h2>Actual vs predicted</h2>
     {run.result.cohort && run.mode !== run.result.cohort && <p>{cohort(run.result.cohort)}</p>}
     {run.mode === "reconstruction" &&
       <p>Fixed watchlist with survivorship risk. Historical prices may be revised and source vintages incomplete.</p>}
+    <ForecastStrategies run={run} busy={busy} />
+    <h2 id="stock-forecasts" tabIndex={-1}>Actual vs predicted</h2>
     <fieldset className={styles.fields} disabled={busy}>
       <label>Search stocks
         <input type="search" value={search} autoComplete="off"

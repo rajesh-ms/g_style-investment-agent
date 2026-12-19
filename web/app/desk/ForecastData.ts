@@ -56,7 +56,19 @@ export type Progress = { id: string; status: string; done: number; total: number
 export type Catalog = { datasets: Dataset[]; records: RecordInfo[]; progress: Progress[] };
 export type RunResult = { cases: Case[]; summary: Summary; manifest: object; cohort?: string };
 type Receipt = RecordInfo & { mode: string; cohort?: string; digest?: string };
-export type Run = Receipt & { action: ReportRequest["action"]; request: ReportRequest; result: RunResult };
+export type StrategyReport = {
+  id: string; parent_id: string; parent_digest: string; engine: string; symbols: string[]; benchmark: string;
+  initial_cash: number; fee: number; slippage_bps: number; sessions: number; first: string; last: string;
+  quarters: { cut: string; first: string; end: string }[];
+  models: Record<string, {
+    scored: number; mape: Value; direction: Value; within10: Value;
+    total_return: Value; cagr: Value; max_drawdown: Value; orders: Value; values: number[];
+    periods?: { scored: number; mape: Value; return: Value }[];
+  }>;
+};
+export type Run = Receipt & {
+  action: ReportRequest["action"]; request: ReportRequest; result: RunResult; strategy_reports?: StrategyReport[];
+};
 export type Review = Receipt & { action: "review"; cutoff: string; request: ReviewDraft; result: ReviewResult };
 export type Saved = Run | Review | (Receipt & {
   status: "failed" | "interrupted"; request: ReportRequest | ReviewDraft;

@@ -1,6 +1,6 @@
 # Forecast Lab dependency review · December 19, 2026
 
-**Defer all five additions.** Keep the local importers, bounded review,
+**Original dependency review:** defer all five additions. Keep the local importers, bounded review,
 hand-checked simulation and SQLite journal with frozen JSON datasets. The
 [M17 review](superpowers/specs/2026-12-19-forecast-lab-design.md#dependency-review)
 uses the [roadmap gates](roadmap.md#what-earns-another-dependency). None of
@@ -78,7 +78,14 @@ calls, two rounds, two repairs and 90 seconds. Compare elapsed time and
 cost against the native path; live cost is unknown. Keep quick questions
 on the single caller.
 
-## vectorbt — defer simulation
+## VectorBT — optional historical comparison
+
+**Follow-up, December 19, 2026:** The local [comparison command](forecast.md#compare-a-saved-reconstruction-in-vectorbt)
+now runs VectorBT 1.2.2 via an isolated interpreter. This does not add it
+to the desk environment or replace the M10 engine. Fractional units on
+split-adjusted bars and no dividends are a different specification from
+M10's whole shares and explicit corporate actions. The original trial
+below did not test this integration.
 
 [vectorbt 1.2.2](https://pypi.org/project/vectorbt/1.2.2/) describes
 signal-based portfolio simulation and fee reporting. It could compare

@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import UUID
 
 from ..journal import IntegrityError, Journal, SubmissionConflict, canonical
-from . import archive, signals
+from . import archive, signals, strategies
 from .service import Lab
 
 
@@ -18,6 +18,10 @@ def _read(value):
 def _command(args, lab):
     if args.command == "catalog":
         return lab.catalog()
+    if args.command == "vectorbt":
+        return strategies.compare(lab, str(args.identity), args.quotes, args.symbols, args.benchmark)
+    if args.command == "trials":
+        return strategies.trials(lab, str(args.identity))
     if args.command == "import":
         data = archive.decode(args.file.read_bytes())
         if args.signals:
@@ -39,7 +43,12 @@ def main(argv=None):
     parser.add_argument("--db",type=Path,default=Path(os.getenv("RESEARCH_DB",".local/research.sqlite3")))
     sub=parser.add_subparsers(dest="command",required=True)
     sub.add_parser("catalog")
-    for name in ("read","reproduce","interrupt"):
+    comparison = sub.add_parser("vectorbt", help="Compare a completed pilot run with buy and hold")
+    comparison.add_argument("identity", type=UUID)
+    comparison.add_argument("--quotes", type=Path, required=True, help="Frozen Yahoo chart directory")
+    comparison.add_argument("--symbols", nargs="+", required=True)
+    comparison.add_argument("--benchmark", required=True)
+    for name in ("read","reproduce","interrupt","trials"):
         sub.add_parser(name).add_argument("identity",type=UUID)
     for name in ("pilot","import"):
         command=sub.add_parser(name)

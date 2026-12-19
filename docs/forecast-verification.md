@@ -89,6 +89,23 @@ npm.cmd --prefix web run typecheck
 npm.cmd --prefix web run test:e2e
 ```
 
+## VectorBT comparison checks
+
+Run the ordinary suite with `RESEARCH_VECTORBT_PYTHON` set to an isolated
+Python executable containing VectorBT 1.2.2. The [worker cases](../tests/test_forecast_vectorbt_worker.py)
+cover independent capital, fees, slippage, re-entry and the two benchmarks.
+The [integration cases](../tests/test_forecast_strategies.py) cover the CLI,
+source hashes, matching prices, report linkage, quarterly scores, failure
+discovery and refusal of inconsistent daily results on offline replay.
+
+To repeat the [private five-year check](../tests/test_forecast_acceptance.py),
+set `RESEARCH_FIVE_YEAR_CHECK` to an untracked JSON file containing
+`journal` (database path), `root` (pilot export directory), `run` (forecast
+UUID) and `trial` (VectorBT UUID). It checks the pinned Nasdaq mapping, at
+least ten distinct stocks, the exact twenty target dates from Q4 2021
+through Q3 2026, each price error, the quarterly means and execution inputs.
+Reopening the parent verifies the daily ledger without invoking VectorBT.
+
 ## Limits
 
 The private replay used historical Yahoo Finance closes and SEC filings for a

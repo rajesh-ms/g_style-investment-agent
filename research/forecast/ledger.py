@@ -42,7 +42,7 @@ def _history(db, now, *, detail=False):
                                 created_at=stamp, request=request, status="running", digest=digest)
         elif kind in ("completed","failed","interrupted","rejected") and key in entries and entries[key]["status"] == "running":
             entries[key].update(status=kind,digest=digest,finished_at=stamp)
-            if detail is True or detail == key:
+            if detail is True or detail == key or (callable(detail) and detail(entries[key])):
                 entries[key]["result"] = json.loads(raw)
         else:
             raise IntegrityError

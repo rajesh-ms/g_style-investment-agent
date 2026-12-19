@@ -33,6 +33,65 @@ async function savedRun(page: Page): Promise<Run> {
   });
 }
 
+test("VectorBT compares only this saved run's baskets without changing the stock forecast", async ({ page }) => {
+  const record = await savedRun(page);
+  const comparison = page.getByRole("region", { name: "VectorBT strategy comparison" });
+  await expect(comparison).toHaveCount(0);
+  const scores = { scored: 4, mape: .075, direction: .75, within10: .5 };
+  const hold = { scored: 0, mape: null, direction: null, within10: null, orders: 2, max_drawdown: -.08 };
+  const report = {
+    id: "trial", parent_id: record.id, parent_digest: record.digest!, engine: "vectorbt",
+    symbols: ["EXAMPLE-01", "EXAMPLE-02"], benchmark: "EXAMPLE-INDEX",
+    initial_cash: 10000, fee: 1.25, slippage_bps: 3, sessions: 125, first: "2026-04-01", last: "2026-09-30",
+    quarters: [
+      { cut: "2026-03-18", first: "2026-04-01", end: "2026-06-30" },
+      { cut: "2026-06-18", first: "2026-07-01", end: "2026-09-30" },
+    ],
+    models: {
+      flat: { ...scores, direction: null, total_return: null, cagr: null, max_drawdown: null, orders: null, values: [] },
+      combined: { ...scores, total_return: .05, cagr: .103, max_drawdown: -.032, orders: 2, values: [10200, 10500] },
+      tree: { ...scores, total_return: -.02, cagr: -.04, max_drawdown: -.06, orders: 3, values: [9900, 9800],
+        periods: [{ scored: 2, mape: .04, return: -.01 }, { scored: 2, mape: .11, return: -.010101 }] },
+      basket_hold: { ...hold, total_return: .02, cagr: .04, values: [10100, 10200] },
+      benchmark_hold: { ...hold, orders: 1, total_return: .03, cagr: .06, values: [9800, 10300] },
+    },
+  };
+  const stale = [
+    { ...report, id: "other", parent_id: "another-run" },
+    { ...report, id: "old", parent_digest: "old-digest" },
+  ];
+  record.strategy_reports = [...stale, report, { ...report, id: "second", benchmark: "EXAMPLE-OTHER" }];
+  await page.route(`${endpoint}/${record.id}`, route => route.fulfill({ json: record }));
+  await page.reload();
+  await expect(comparison.getByRole("heading", { name: "VectorBT strategy comparison" })).toBeVisible();
+  const reports = comparison.getByLabel("Strategy report");
+  await expect(reports.locator("option")).toHaveCount(2);
+  await expect(comparison).toContainText(/EXAMPLE-01, EXAMPLE-02/);
+  await expect(comparison).toContainText(/\$1\.25 per fill.*3 bps/);
+  await expect(comparison.getByRole("img")).toHaveAccessibleName(/combined.*basket.*EXAMPLE-INDEX/i);
+  const table = comparison.getByRole("table", { name: "Strategy scores" });
+  await expect(table.getByRole("row", { name: /combined/ }).getByRole("cell"))
+    .toHaveText(["+5%", "+10.3%", "-3.2%", "2", "4", "7.5%", "75%", "50%"]);
+  await expect(table.getByRole("row", { name: /flat/ }).getByRole("cell"))
+    .toHaveText(["—", "—", "—", "—", "4", "7.5%", "—", "50%"]);
+  await page.setViewportSize({ width: 360, height: 800 });
+  await comparison.getByLabel("Strategy model").selectOption("tree");
+  await expect(comparison.getByRole("img")).toHaveAccessibleName(/tree.*basket.*EXAMPLE-INDEX/i);
+  await comparison.getByText("Quarter-end values", { exact: true }).press("Enter");
+  await expect(comparison.getByRole("row", { name: /2026-09-30/ }).getByRole("cell"))
+    .toHaveText(["$9,800.00", "-1.01%", "11%", "2", "$10,200.00", "$10,300.00"]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await reports.selectOption("second");
+  await expect(comparison.getByRole("img")).toHaveAccessibleName(/EXAMPLE-OTHER/);
+  await comparison.getByRole("link", { name: /stock forecasts/i }).press("Enter");
+  await expect(page.getByRole("heading", { name: "Actual vs predicted" })).toBeFocused();
+  await expect(page.getByLabel("Forecast model")).toHaveValue("combined");
+  record.strategy_reports = stale;
+  await page.reload();
+  await expect(page.getByRole("table", { name: "Quarterly prices" })).toBeVisible();
+  await expect(comparison).toHaveCount(0);
+});
+
 test("learning links open the saved model, stock, quarter and evidence for each miss", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await preview(page);

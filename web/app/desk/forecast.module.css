@@ -47,6 +47,10 @@
 .chart { margin: 24px 0 0; }
 .chart svg { width: 100%; display: block; }
 .chart text { fill: var(--subtle); stroke: none; font-size: 13px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 8px; }
+.legend > span { display: flex; align-items: center; gap: 6px; }
+.legend svg { width: 26px; flex-shrink: 0; }
+.legend strong { color: var(--ink); }
 .scroll { margin-top: 12px; overflow: auto; max-height: 29rem; }
 .desk table { width: 100%; border-spacing: 0; font-size: .875rem; text-align: right; white-space: nowrap; }
 .desk th, .desk td { padding: 10px 8px; border-bottom: 1px solid var(--line); }

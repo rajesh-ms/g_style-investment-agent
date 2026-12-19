@@ -113,6 +113,53 @@ including the split ratio, not the publisher's authenticity. Unbound forward
 quotes do not qualify. The browser shows the scored group, not the submitted
 intake records. There is no background scheduler or automatic registration.
 
+## Compare a saved reconstruction in VectorBT
+
+VectorBT is an optional local comparison, separate from the M10 simulator.
+Use a trusted, separate Python 3.12 environment with `vectorbt==1.2.2`.
+Set `RESEARCH_VECTORBT_PYTHON` to its absolute Python executable. Run the
+following from the **main** project environment. Substitute a completed
+historical run ID and symbols from its frozen Yahoo export. The symbols
+below are fictional.
+
+```powershell
+python -m research.forecast --db $db vectorbt $runId --quotes $yahooDir --symbols ALFA BRAVO --benchmark INDEX
+python -m research.forecast --db $db trials $runId
+python -m research.forecast --db $db read $trialId
+```
+
+Each `vectorbt` invocation starts a distinct local trial. Use `trials`
+to locate an existing, failed or interrupted submission before retrying.
+Use `interrupt` only after its writer stops. Reopen the **parent** URL in
+Forecast Lab for the basket chart, strategy comparison, quarter-by-quarter
+error and returns. Below it the existing model and stock pickers cover the
+full forecast panel. Opening a record never starts the worker. Back up the
+journal with its `forecast/<database-stem>/strategies/` snapshots.
+
+Only consecutive, completed pilot reconstruction quarters with every
+requested prediction and exact signal and target prices qualify. Raw chart
+bytes must match the dataset receipts. The worker receives only prices,
+dates, symbols, trading assumptions and binary positions. The desk checks
+each fill and every daily portfolio balance against an independent ledger,
+including on offline replay.
+
+Start with $100,000 in independent, equal cash allocations. Each quarter,
+hold a stock if the forecast exceeds its signal close; otherwise hold cash.
+Execute changes at the first open of the target quarter. Leave continuing
+positions alone. The last mark is the final close, without liquidation.
+Charge $1 per fill and 5 basis points adverse slippage. The two controls
+buy the basket or the benchmark once under the same cost rules. Fractional
+split-adjusted units, no dividends, interest, taxes or other trading costs.
+These are price returns, not total returns. The unchanged price model is a
+forecast baseline only. CAGR uses four quarters per year; maximum drawdown
+includes the initial balance and all daily closing marks.
+
+Forecast errors compare predicted and actual target closes. They cover a
+longer interval than the simulated holding period because the signal precedes
+the quarter by about two weeks. Do not compound overlapping forecast returns.
+A fixed survivor panel and revised source histories cannot establish live
+performance. No allocation, order or production change is authorized.
+
 ## How to judge the experiment
 
 See [models](forecast-models.md), [metrics](forecast-metrics.md),

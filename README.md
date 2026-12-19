@@ -8,13 +8,18 @@ One private historical check passed using two annual reports and a non-financial
 
 ## Run locally
 
-Use Python 3.12, Node.js (tested with 26.14.0) and npm. Run the commands from the repository root in PowerShell. Check `python --version` first. If it is not 3.12, use the full path to a 3.12 interpreter for the first command. The initial installation needs network access.
+Use Python 3.12, Node.js (tested with 26.14.0) and pnpm 11.25.0. Run the commands from the repository root in PowerShell. Check `python --version` first. If it is not 3.12, use the full path to a 3.12 interpreter for the first command. The initial installation needs network access.
+
+Use pnpm for the web project. Its [dependency override](web/pnpm-workspace.yaml)
+excludes Next.js's optional `sharp` image optimizer and the associated native
+libraries. The desk uses no optimized images. An npm install ignores this override.
+For an existing npm checkout, stop the web server and start with a clean `web/node_modules`.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.lock
 .\.venv\Scripts\python.exe -m pip check
-npm.cmd --prefix web ci
+pnpm.cmd --dir web install --frozen-lockfile
 .\web\node_modules\.bin\playwright.cmd install chromium
 ```
 
@@ -28,10 +33,15 @@ In a second terminal, start the web app:
 
 ```powershell
 $env:NEXT_TELEMETRY_DISABLED = "1"
-npm.cmd --prefix web run dev
+pnpm.cmd --dir web run dev
 ```
 
 Open [the research desk](http://127.0.0.1:3000). Keep both terminals running. Stop each with Ctrl+C.
+
+Keep both servers bound to loopback. The API and desk proxy accept only
+`localhost`, `127.0.0.1` or `[::1]` hosts and check browser writes against
+their own origin. These checks do not authenticate other processes on the
+same computer. Do not expose the desk through a public tunnel.
 
 ## Try the demo
 
@@ -88,11 +98,11 @@ Stop your local development servers before a clean install. Playwright uses port
 
 ```powershell
 $env:NEXT_TELEMETRY_DISABLED = "1"
-npm.cmd --prefix web ci
+pnpm.cmd --dir web install --frozen-lockfile
 .\.venv\Scripts\python.exe -m pytest -q
-npm.cmd --prefix web run build
-npm.cmd --prefix web run typecheck
-npm.cmd --prefix web run test:e2e
+pnpm.cmd --dir web run build
+pnpm.cmd --dir web run typecheck
+pnpm.cmd --dir web run test:e2e
 ```
 
 To include private checks, set `RESEARCH_ACCEPTANCE_DIR` to the absolute

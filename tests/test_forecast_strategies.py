@@ -289,7 +289,7 @@ def test_replay_rejects_inconsistent_prices_and_malformed_ledgers(cash_trial, fa
 
 @pytest.mark.skipif(not os.getenv("RESEARCH_VECTORBT_PYTHON"), reason="Optional local VectorBT runtime")
 def test_cli_links_real_vectorbt_to_one_saved_run_without_refit(tmp_path, capsys, monkeypatch):
-    from fastapi.testclient import TestClient
+    from local_client import TestClient
     from research.api import create_app
     from research.forecast.__main__ import main
     from research.forecast.service import Lab

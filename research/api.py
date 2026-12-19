@@ -6,8 +6,9 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints, field_validator
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import desk
 from .filings import FilingArchive, InvalidSet
@@ -50,6 +51,21 @@ def create_app(db_path: Path, source_path: Path, *, archive_root: Path | None = 
                filing_set_id: str | None = None, reviews: Path = ROOT / "fixtures/filings",
                comparison_sets: tuple[str, ...] = (), market_root: Path | None = None) -> FastAPI:
     app = FastAPI(title="Local research")
+
+    @app.middleware("http")
+    async def check_origin(request: Request, call_next):
+        if len(request.headers.getlist("host")) != 1:
+            return Response(status_code=400)
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            origins = request.headers.getlist("origin")
+            expected = f"{request.url.scheme}://{request.headers['host'].lower()}"
+            if ((origins and origins != [expected])
+                    or request.headers.get("sec-fetch-site", "same-origin") != "same-origin"):
+                return Response(status_code=403)
+        return await call_next(request)
+
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"],
+                       www_redirect=False)
     archive = FilingArchive(archive_root) if archive_root else None
     journal = Journal(db_path, archive)
     desk.install(app, journal, reviews, comparison_sets, market_root or db_path.parent / "prices")

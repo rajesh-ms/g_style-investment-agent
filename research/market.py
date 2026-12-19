@@ -3,6 +3,8 @@
 import argparse
 import json
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +12,22 @@ from time import sleep
 
 from .market_calendar import MarketError, day, latest, sessions
 from .market_review import instant, manifest_data, reviewed_rows
+
+
+_reviews = ContextVar("market_reviews", default=None)
+
+
+@contextmanager
+def read_operation():
+    """Share verified feeds through nested study callbacks, never across requests."""
+    if _reviews.get() is not None:
+        yield
+        return
+    token = _reviews.set({})
+    try:
+        yield
+    finally:
+        _reviews.reset(token)
 
 
 def _directory(root, feed_id):
@@ -81,26 +99,53 @@ def _load(root, feed_id):
         raise MarketError("Wrong market feed")
     _checked(folder / "source.bin", review["source"]["sha256"])
     rows = reviewed_rows(review, _checked(folder / "bars.json", review["bars"]["sha256"]))
-    return digest, review, rows
+    by_symbol = {symbol: [] for symbol in review["symbols"]}
+    for row in rows:
+        by_symbol[row["symbol"]].append(row)
+    return digest, review, by_symbol
 
 
-def inspect(root: Path, feed_id: str, symbol: str) -> dict:
-    digest, review, rows = _load(root, feed_id)
+def _feed(root, feed_id):
+    reviews = _reviews.get()
+    if reviews is None or not isinstance(feed_id, str):
+        return _load(root, feed_id)
+    key = root, feed_id
+    if key not in reviews:
+        try:
+            reviews[key] = _load(root, feed_id)
+        except MarketError as exc:
+            # Deadline checks must not retry a damaged archive as missing prices.
+            reviews[key] = str(exc)
+            raise
+    result = reviews[key]
+    if isinstance(result, str):
+        raise MarketError(result)
+    return result
+
+
+def _history(root: Path, feed_id: str, symbol: str) -> dict:
+    digest, review, rows = _feed(root, feed_id)
     if symbol not in review["symbols"]:
         raise MarketError("Unknown symbol")
     return {
         **{k: review[k] for k in ("feed_id", "currency", "basis", "mode", "provider",
-                                  "calendar", "license", "availability_evidence")},
+                                  "calendar", "availability_evidence")},
+        "license": review["license"].copy(),
         "symbol": symbol, "manifest_sha256": digest,
         "source_sha256": review["source"]["sha256"], "bars_sha256": review["bars"]["sha256"],
-        "bars": [r for r in rows if r["symbol"] == symbol],
-        "actions": [a for a in review["actions"] if a["symbol"] == symbol],
+        "bars": rows[symbol],
+        "actions": [a.copy() for a in review["actions"] if a["symbol"] == symbol],
     }
+
+
+def inspect(root: Path, feed_id: str, symbol: str) -> dict:
+    history = _history(root, feed_id, symbol)
+    return {**history, "bars": [row.copy() for row in history["bars"]]}
 
 
 def pin(root: Path, feed_id: str, symbol: str, decision_at: str, *,
         start: str | None = None, end: str | None = None) -> dict:
-    review = inspect(root, feed_id, symbol)
+    review = _history(root, feed_id, symbol)
     if review["mode"] != "as_of":
         raise MarketError("Historical reconstruction cannot establish availability")
     cutoff = instant(decision_at)
@@ -121,8 +166,8 @@ def pin(root: Path, feed_id: str, symbol: str, decision_at: str, *,
     actions = [a for a in review["actions"] if a["session"] in expected]
     if any(instant(a["available_at"]) > cutoff for a in actions):
         raise MarketError("Unpublished corporate action in price window")
-    return {**review, "bars": list(rows.values()), "actions": actions, "decision_at": decision_at,
-            "start": start, "end": end, "sessions": list(expected)}
+    return {**review, "bars": [row.copy() for row in rows.values()], "actions": actions,
+            "decision_at": decision_at, "start": start, "end": end, "sessions": list(expected)}
 
 
 def verify(root: Path, snapshot: dict) -> None:
@@ -142,12 +187,12 @@ def catalog(root: Path) -> list[dict]:
     for folder in sorted((root / "market").glob("*")):
         if folder.name.startswith(".import-"):
             continue
-        _, review, _ = _load(root, folder.name)
+        _, review, _ = _feed(root, folder.name)
         if review["mode"] != "as_of":
             continue
-        result.append({k: review[k] for k in (
-            "feed_id", "symbols", "label", "first_session", "last_session",
-        )})
+        result.append({"feed_id": review["feed_id"], "symbols": review["symbols"].copy(),
+                       "label": review["label"], "first_session": review["first_session"],
+                       "last_session": review["last_session"]})
     return result
 
 

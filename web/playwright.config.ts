@@ -22,7 +22,7 @@ export default defineConfig({
       reuseExistingServer: false,
     },
     {
-      command: "npm run dev -- --port 3102",
+      command: "pnpm run dev --port 3102",
       env: { NEXT_TELEMETRY_DISABLED: "1", RESEARCH_API_PORT: "8102" },
       url: baseURL,
       timeout: 120_000,

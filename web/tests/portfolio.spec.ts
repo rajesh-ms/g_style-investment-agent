@@ -3,6 +3,49 @@ import { expect, test, type Page } from "./journal";
 const route = "/?tool=portfolio";
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const results = (page: Page) => page.getByRole("region", { name: "Portfolio results" });
+const catalog = "**/api/desk/market/catalog";
+
+test("a failed catalog blocks portfolio review without prompting an import or losing the draft", async ({ page }) => {
+  await page.route(catalog, r => r.fulfill({ status: 409 }));
+  await page.goto(route);
+  const alert = page.getByRole("main").getByRole("alert");
+  await expect(alert).toContainText(/market catalog.*archive/i);
+  await button(page, "Load fictional example").click();
+  await page.getByLabel("Portfolio name").fill("Practice draft");
+  await expect(page.getByText(/Import a reviewed/)).toHaveCount(0);
+  await expect(button(page, "Review portfolio")).toBeDisabled();
+  await page.unroute(catalog);
+  await button(page, "Retry market catalog").press("Enter");
+  await expect(button(page, "Review portfolio")).toBeEnabled();
+  await expect(alert).toHaveCount(0);
+  await expect(page.getByLabel("Portfolio name")).toHaveValue("Practice draft");
+  await button(page, "Review portfolio").click();
+  await expect(page.getByRole("region", { name: "Portfolio preview" })).toContainText("Practice draft");
+
+  await page.route(catalog, r => r.fulfill({ json: { feeds: [] } }));
+  await page.reload();
+  await expect(page.getByText(/Import a reviewed personal price feed/)).toBeVisible();
+  await expect(alert).toHaveCount(0);
+  await expect(button(page, "Review portfolio")).toBeDisabled();
+});
+
+test("a saved portfolio opens before the catalog responds and survives a network error", async ({ page }) => {
+  await page.goto(route);
+  await button(page, "Load fictional example").click();
+  await button(page, "Review portfolio").click();
+  await button(page, "Save comparison").click();
+  await expect(results(page)).toBeVisible();
+  const gate = Promise.withResolvers<void>();
+  await page.route(catalog, async r => { await gate.promise; await r.abort(); });
+  await page.reload();
+  await expect(results(page)).toContainText("Practice portfolio");
+  gate.resolve();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText(/market catalog.*server/i);
+  await button(page, "Replay portfolio").click();
+  await expect(results(page).getByRole("status")).toContainText(/replay matched/i);
+  await button(page, "Revise portfolio").click();
+  await expect(button(page, "Review portfolio")).toBeDisabled();
+});
 
 test("real policy edits revoke confirmation and do not replace the draft with practice data", async ({ page }) => {
   await page.goto(route);
@@ -47,6 +90,7 @@ test("a cap veto survives reopen and a revised allocation keeps the original", a
   await page.goto(route);
   await button(page, "Load fictional example").press("Enter");
   await expect(page.getByText("Fictional workspace", { exact: true })).toBeVisible();
+  await expect(button(page, "Review portfolio")).toBeEnabled();
   await button(page, "Review portfolio").press("Enter");
   const preview = page.getByRole("region", { name: "Portfolio preview" });
   await expect(preview).toContainText(/EXAMPLE-02.*100/);

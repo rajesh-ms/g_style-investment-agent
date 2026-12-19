@@ -3,12 +3,55 @@ import { expect, test, type Page } from "./journal";
 const route = "/?tool=valuation";
 const action = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const result = (page: Page) => page.getByRole("region", { name: "Valuation results" });
+const catalog = "**/api/desk/market/catalog";
 
 async function example(page: Page) {
   await page.goto(route);
   await action(page, "Load fictional example").click();
   await expect(page.getByRole("combobox", { name: "Symbol", exact: true })).toHaveValue("EXAMPLE-02");
 }
+
+test("a failed valuation catalog can be retried and only an empty catalog prompts an import", async ({ page }) => {
+  await page.route(catalog, r => r.fulfill({ status: 409 }));
+  await page.goto(route);
+  const alert = page.getByRole("main").getByRole("alert");
+  const empty = page.getByText(/No reviewed prices/);
+  await expect(alert).toContainText(/market catalog.*archive/i);
+  await expect(empty).toHaveCount(0);
+  await expect(action(page, "Review valuation")).toBeDisabled();
+  await page.unroute(catalog);
+  await action(page, "Retry market catalog").press("Enter");
+  await action(page, "Load fictional example").click();
+  await action(page, "Review valuation").click();
+  await expect(page.getByRole("region", { name: "Valuation preview" })).toBeVisible();
+  await expect(alert).toHaveCount(0);
+
+  await page.route(catalog, r => r.fulfill({ json: { feeds: [] } }));
+  await page.reload();
+  await expect(empty).toBeVisible();
+  await expect(alert).toHaveCount(0);
+  await expect(action(page, "Review valuation")).toBeDisabled();
+});
+
+test("a saved valuation opens before the catalog responds and survives a network error", async ({ page }) => {
+  await example(page);
+  await action(page, "Review valuation").click();
+  await action(page, "Confirm valuation").click();
+  await expect(result(page)).toBeVisible();
+  const gate = Promise.withResolvers<void>();
+  await page.route(catalog, async r => { await gate.promise; await r.abort(); });
+  await page.reload();
+  await expect(result(page)).toContainText("81.82");
+  gate.resolve();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText(/market catalog.*server/i);
+  await action(page, "Replay valuation").click();
+  await expect(result(page).getByRole("status")).toContainText(/replay matched/i);
+  await action(page, "Change scenario").click();
+  await expect(action(page, "Review valuation")).toBeDisabled();
+  await page.unroute(catalog);
+  await action(page, "Retry market catalog").click();
+  await expect(action(page, "Review valuation")).toBeEnabled();
+});
 
 test("review real inputs, stress a saved valuation at the same close and reopen both runs", async ({ page }) => {
   await example(page);

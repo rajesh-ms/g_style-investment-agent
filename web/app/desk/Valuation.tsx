@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { request } from "../research";
+import { useMarketCatalog, type Feed } from "./MarketCatalog";
 import styles from "./valuation.module.css";
 
 const route = "/?tool=valuation";
@@ -10,7 +11,6 @@ const recordUrl = (id: string) => `${route}&record=${encodeURIComponent(id)}`;
 const utc = (value: string) => value.replace("T", " ").replace(/Z$/, " UTC");
 const focus = (node: HTMLElement | null) => node?.focus();
 
-type Feed = { feed_id: string; symbols: string[]; label: string; first_session: string; last_session: string };
 type Year = { fcff: string; sensitivity: string };
 type Assumptions = {
   years: Year[]; discount_pct: string; growth_pct: string; net_debt: string; shares: string;
@@ -296,7 +296,7 @@ function EvidenceDetails({ study }: { study: Study }) {
 type Action = "open" | "review" | "confirm" | "replay";
 
 export function Valuation() {
-  const [feeds, setFeeds] = useState<Feed[]>([]);
+  const { feeds, notice } = useMarketCatalog();
   const [input, setInput] = useState(empty);
   const [preview, setPreview] = useState<Preview>();
   const [study, setStudy] = useState<Study>();
@@ -309,16 +309,12 @@ export function Valuation() {
     active.current = true;
     let cancelled = false;
     const id = new URLSearchParams(location.search).get("record");
-    Promise.allSettled([
-      request<{ feeds: Feed[] }>("/api/desk/market/catalog"),
-      id === null ? undefined : read(id),
-    ]).then(([catalog, saved]) => {
-      if (cancelled) return;
-      if (catalog.status === "fulfilled") setFeeds(catalog.value.feeds);
-      if (saved.status === "fulfilled") setStudy(saved.value);
-      else setError("Saved valuation could not be verified. Check the link and the local archive.");
-      setPending(undefined);
-    });
+    const opening = id === null ? Promise.resolve(undefined) : read(id);
+    opening.then(saved => {
+      if (!cancelled) setStudy(saved);
+    }, () => {
+      if (!cancelled) setError("Saved valuation could not be verified. Check the link and the local archive.");
+    }).finally(() => { if (!cancelled) setPending(undefined); });
     return () => { cancelled = true; active.current = false; };
   }, []);
 
@@ -386,16 +382,19 @@ export function Valuation() {
     }
   }
 
-  if (pending === "open") return <p role="status">Opening valuation…</p>;
-  const ready = !!feeds.length || !!input.parent_id;
+  if (pending === "open") return <>{notice}<p role="status">Opening valuation…</p></>;
+  const ready = input.parent_id
+    ? feeds?.some(f => f.feed_id === input.feed_id && f.symbols.includes(input.symbol))
+    : !!feeds?.length;
   return <div className={styles.desk} aria-busy={!!pending}>
+    {notice}
     {!study && <form className="composer" aria-label="Cash flow valuation" onSubmit={event => {
       event.preventDefault();
       if (ready && !preview) void perform("review");
     }}>
-      {!ready && <p role="status">No reviewed prices available. Check the local market import and reload.</p>}
+      {feeds && !ready && <p role="status">No reviewed prices available{input.parent_id ? " for this scenario" : ""}. Check the local market import and reload.</p>}
       <fieldset disabled={!!pending || !ready}>
-        <Editor input={input} feeds={feeds} edit={edit} />
+        <Editor input={input} feeds={feeds ?? []} edit={edit} />
         {!preview && <div className={styles.actions}>
           <button className="primary" type="submit">{pending === "review" ? "Preparing preview…" : "Review valuation"}</button>
         </div>}

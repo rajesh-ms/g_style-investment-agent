@@ -290,6 +290,7 @@ def _apply(records, event, digest):
     return record
 
 
+@market.read_operation()
 def _load(db, book, root):
     records, receipts = {}, {}
     batch = []
@@ -397,6 +398,7 @@ def summary(book, market_root) -> dict:
 
 
 def install(router, book, market_root, *, clock=None):
+    @market.read_operation()
     def run(submission=None, confirm=False):
         with book.journal.connect() as db:
             _schema(db)

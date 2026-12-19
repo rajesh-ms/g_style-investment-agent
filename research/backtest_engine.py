@@ -175,6 +175,7 @@ def select(dataset, rule, order):
             "winner": eligible[0]["symbol"] if eligible else None}
 
 
+@market.read_operation()
 def prices(root, dataset, dates, manifest, members):
     snapshots = {}
     for symbol in [dataset.benchmark, *(m.symbol for m in members)]:

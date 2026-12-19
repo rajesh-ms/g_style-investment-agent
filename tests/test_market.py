@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import APIRouter, FastAPI
-from fastapi.testclient import TestClient
+from local_client import TestClient
 
 from research import market
 

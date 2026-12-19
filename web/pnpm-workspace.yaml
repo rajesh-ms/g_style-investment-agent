@@ -1,0 +1,3 @@
+# The local desk does not use the Next.js image optimizer or its native codecs.
+overrides:
+  "next>sharp": "-"

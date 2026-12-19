@@ -1,7 +1,7 @@
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi.testclient import TestClient
+from local_client import TestClient
 
 from research.api import create_app
 from research.filings import import_set

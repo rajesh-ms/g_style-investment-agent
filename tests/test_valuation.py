@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from local_client import TestClient
 
 from research.desk import install
 from research.journal import Journal

@@ -76,6 +76,7 @@ def guard(interval, lock, seen):
         raise ValueError("The holdout is still sealed.")
 
 
+@market.read_operation()
 def derive(root, command, events):
     if isinstance(command, Freeze):
         data = command.dataset

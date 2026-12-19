@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { request } from "../research";
+import { useMarketCatalog, type Feed } from "./MarketCatalog";
 import styles from "./setups.module.css";
 
 const route = "/?tool=setups";
@@ -13,7 +14,6 @@ const policies = {
   tie_policy: "invalidation_first", missing_policy: "withhold", exit_policy: "first_terminal",
 } as const;
 
-type Feed = { feed_id: string; label: string; symbols: string[]; first_session: string; last_session: string };
 type Selection = { feed_id: string; symbol: string; start_session: string; decision_at: string };
 type Draft = Selection & {
   name: string; version: string; trigger_close: string; min_volume: string;
@@ -251,7 +251,7 @@ async function read(id: string, replay = false) {
 type Action = "review" | "confirm" | "replay";
 
 export function Setups() {
-  const [feeds, setFeeds] = useState<Feed[]>([]);
+  const { feeds, notice } = useMarketCatalog();
   const [draft, setDraft] = useState(blank);
   const [preview, setPreview] = useState<Preview>();
   const [study, setStudy] = useState<Study>();
@@ -264,16 +264,12 @@ export function Setups() {
     active.current = true;
     let cancelled = false;
     const id = new URLSearchParams(location.search).get("record");
-    Promise.allSettled([
-      request<{ feeds: Feed[] }>("/api/desk/market/catalog"),
-      id === null ? undefined : read(id),
-    ]).then(([catalog, saved]) => {
-      if (cancelled) return;
-      if (catalog.status === "fulfilled") setFeeds(catalog.value.feeds);
-      if (saved.status === "fulfilled") setStudy(saved.value);
-      else setError("Saved setup could not be verified. Check the link and local archive.");
-      setPending(undefined);
-    });
+    const opening = id === null ? Promise.resolve(undefined) : read(id);
+    opening.then(saved => {
+      if (!cancelled) setStudy(saved);
+    }, () => {
+      if (!cancelled) setError("Saved setup could not be verified. Check the link and local archive.");
+    }).finally(() => { if (!cancelled) setPending(undefined); });
     return () => { cancelled = true; active.current = false; };
   }, []);
 
@@ -338,15 +334,16 @@ export function Setups() {
     }
   }
 
-  if (pending === "open") return <p role="status">Opening setup…</p>;
+  if (pending === "open") return <>{notice}<p role="status">Opening setup…</p></>;
   return <div className={styles.desk} aria-busy={!!pending}>
+    {notice}
     {!study && <form className="composer" aria-label="Setup rule" onSubmit={event => {
       event.preventDefault();
-      if (!preview && feeds.length) void perform("review");
+      if (!preview && feeds?.length) void perform("review");
     }}>
-      {!feeds.length && <p role="status">No reviewed prices available. Check the local market import and reload.</p>}
-      <fieldset disabled={!!pending || !feeds.length}>
-        <Editor draft={draft} feeds={feeds} edit={edit} />
+      {feeds?.length === 0 && <p role="status">No reviewed prices available. Check the local market import and reload.</p>}
+      <fieldset disabled={!!pending || !feeds?.length}>
+        <Editor draft={draft} feeds={feeds ?? []} edit={edit} />
         {!preview && <div className={styles.actions}>
           <button type="submit" className="primary">{pending === "review" ? "Preparing preview…" : "Review setup"}</button>
         </div>}

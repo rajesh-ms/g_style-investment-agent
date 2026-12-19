@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
-from fastapi.testclient import TestClient
+from local_client import TestClient
 
 from research import comparison, followup, lab, market, outcomes, provider
 from research.filings import FilingArchive, import_set

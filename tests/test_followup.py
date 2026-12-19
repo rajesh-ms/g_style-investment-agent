@@ -7,7 +7,7 @@ from threading import Event
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
+from local_client import TestClient
 
 from research import provider
 from research.api import create_app

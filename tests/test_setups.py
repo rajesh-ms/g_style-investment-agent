@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
-from fastapi.testclient import TestClient
+from local_client import TestClient
 
 from research.journal import IntegrityError, Journal, SubmissionConflict
 from research.studies import StudyBook

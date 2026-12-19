@@ -278,6 +278,7 @@ def _evidence(saved: dict):
 
 
 def install(router: APIRouter, book: StudyBook, market_root: Path) -> None:
+    @market.read_operation()
     def freeze(body: Request):
         _check_dates(body)
         parent_digest = None
@@ -326,7 +327,7 @@ def install(router: APIRouter, book: StudyBook, market_root: Path) -> None:
         body = _validated(Submission, payload)
         identity = str(body.submission_id)
         request = body.model_dump(mode="json")
-        with book.guard(identity):
+        with book.guard(identity), market.read_operation():
             if prior := book.previous(identity, request):
                 return prior
             saved = prepare(body)

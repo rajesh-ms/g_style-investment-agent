@@ -5,7 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, FastAPI
-from fastapi.testclient import TestClient
+from local_client import TestClient
 
 from research import followup, provider
 from research.journal import Journal, canonical

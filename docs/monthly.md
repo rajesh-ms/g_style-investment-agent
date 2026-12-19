@@ -167,7 +167,7 @@ suite includes additional opt-in checks; a skipped test is not a pass.
 
 ```powershell
 python -m pytest -q -W error -k monthly
-npm.cmd --prefix web run test:e2e -- monthly.spec.ts
+pnpm.cmd --dir web run test:e2e monthly.spec.ts
 ```
 
 ## Limits

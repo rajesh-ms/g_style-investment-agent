@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { request } from "../research";
+import { useMarketCatalog, type Feed } from "./MarketCatalog";
 import { Metric } from "./Metric";
 import styles from "./portfolio.module.css";
 
@@ -10,7 +11,6 @@ const endpoint = "/api/desk/portfolios";
 const recordUrl = (id: string) => `${route}&record=${encodeURIComponent(id)}`;
 const utc = (time: string) => time.replace("T", " ").replace(/Z$/, " UTC");
 const focus = (node: HTMLElement | null) => node?.focus();
-type Feed = { feed_id: string; label: string; symbols: string[]; first_session: string; last_session: string };
 type Weight = { issuer: string; pct: string };
 type Fund = { kind: "fund"; weights_session: string; weights_available_at: string; weights: Weight[] };
 type Instrument = { kind: "direct" } | Fund;
@@ -200,12 +200,11 @@ function importPortfolio(text: string, draft: Inputs): Inputs {
 }
 
 function Editor({ input, feeds, edit, swap, load }: {
-  input: Inputs; feeds: Feed[]; edit: (input: Inputs) => void; swap: () => void; load: (file: File) => void;
+  input: Inputs; feeds: Feed[] | undefined; edit: (input: Inputs) => void; swap: () => void; load: (file: File) => void;
 }) {
   const { policy: p, downside: d, holdings, alternatives } = input;
   const practice = input.workspace === "fictional";
-  const available = feeds.filter(f => (f.feed_id === example.feed_id) === practice);
-  const feed = available.find(f => f.feed_id === input.feed_id);
+  const feed = feeds?.find(f => f.feed_id === input.feed_id);
   const symbols = feed?.symbols.map(s => [s, s]) ?? [];
   const update = (patch: Partial<Inputs>) => edit({ ...input, ...patch, policy: {
     ...(patch.policy ?? p), confirmed: practice,
@@ -237,15 +236,15 @@ function Editor({ input, feeds, edit, swap, load }: {
       <div className={styles.fields}>
         {field("Portfolio name", input.name, name => update({ name }))}
         {field("Decision time (UTC)", input.decision_at, decision_at => update({ decision_at }), "datetime-local")}
-        {select("Price feed", input.feed_id, available.map(f => [f.feed_id, `${f.label} · ${f.feed_id}`]),
-          feed_id => update({ feed_id }))}
+        {select("Price feed", input.feed_id, feeds?.map(f => [f.feed_id, `${f.label} · ${f.feed_id}`]) ?? [],
+          feed_id => update({ feed_id }), !feeds?.length)}
         {field("Price session", input.session, session => update({ session }), "date")}
         {field("Holdings session", input.holdings_session, holdings_session => update({ holdings_session }), "date")}
         {field("Holdings available (UTC)", input.available_at, available_at => update({ available_at }), "datetime-local")}
         {field("Cash (USD)", input.cash, cash => update({ cash }), "decimal")}
         {field("No change score", input.no_change_score, no_change_score => update({ no_change_score }), "decimal")}
       </div>
-      {!available.length && <p role="status">Import a reviewed {practice ? "fictional" : "personal"} price feed locally and reload.</p>}
+      {feeds?.length === 0 && <p role="status">Import a reviewed {practice ? "fictional" : "personal"} price feed locally and reload.</p>}
       {feed && <small>{feed.first_session} to {feed.last_session}. Use the last completed session for both dates.</small>}
       <p>Enter each symbol once. Use as-traded shares or the market value at that close.
         For cash only, leave the holdings list empty.</p>
@@ -478,7 +477,7 @@ type Action = "review" | "save" | "replay";
 export function Portfolio() {
   const [input, setInput] = useState(blank);
   const [draft, setDraft] = useState(blank);
-  const [feeds, setFeeds] = useState<Feed[]>([]);
+  const { feeds, notice } = useMarketCatalog();
   const [preview, setPreview] = useState<Preview>();
   const [study, setStudy] = useState<Study>();
   const [pending, setPending] = useState<Action | "open" | "import" | null>("open");
@@ -491,14 +490,12 @@ export function Portfolio() {
     active.current = true;
     let cancelled = false;
     const id = new URLSearchParams(location.search).get("record");
-    Promise.allSettled([request<{ feeds: Feed[] }>("/api/desk/market/catalog"),
-      id === null ? undefined : read(id)]).then(([catalog, saved]) => {
-      if (cancelled) return;
-      if (catalog.status === "fulfilled") setFeeds(catalog.value.feeds);
-      if (saved.status === "fulfilled") setStudy(saved.value);
-      else setError("Saved portfolio could not be verified. Check the link and the local archive.");
-      setPending(null);
-    });
+    const opening = id === null ? Promise.resolve(undefined) : read(id);
+    opening.then(saved => {
+      if (!cancelled) setStudy(saved);
+    }, () => {
+      if (!cancelled) setError("Saved portfolio could not be verified. Check the link and the local archive.");
+    }).finally(() => { if (!cancelled) setPending(null); });
     return () => { cancelled = true; active.current = false; };
   }, []);
 
@@ -591,16 +588,20 @@ export function Portfolio() {
     }
   }
 
-  if (pending === "open") return <p role="status">Opening portfolio…</p>;
+  if (pending === "open") return <>{notice}<p role="status">Opening portfolio…</p></>;
+  const practice = input.workspace === "fictional";
+  const available = feeds?.filter(f => (f.feed_id === example.feed_id) === practice);
+  const ready = available?.some(f => f.feed_id === input.feed_id);
   return <div className={styles.desk} aria-busy={!!pending}>
+    {notice}
     {!study && <form className="composer" aria-label="Portfolio fit" onSubmit={e => {
       e.preventDefault();
-      if (!preview) void run("review");
+      if (ready && !preview) void run("review");
     }}>
       <fieldset disabled={!!pending}>
-        <Editor input={input} feeds={feeds} edit={edit} swap={swap} load={load} />
+        <Editor input={input} feeds={available} edit={edit} swap={swap} load={load} />
         {!preview && <div className={styles.actions}>
-          <button className="primary" type="submit">{pending === "review" ? "Reviewing…" : "Review portfolio"}</button>
+          <button className="primary" type="submit" disabled={!ready}>{pending === "review" ? "Reviewing…" : "Review portfolio"}</button>
         </div>}
       </fieldset>
     </form>}

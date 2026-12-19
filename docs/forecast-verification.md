@@ -84,9 +84,9 @@ Copilot calls on fictional inputs. Run from the project root:
 ```powershell
 .\.venv\Scripts\python.exe -m pip check
 .\.venv\Scripts\python.exe -m pytest -q -W error --tb=short
-npm.cmd --prefix web run build
-npm.cmd --prefix web run typecheck
-npm.cmd --prefix web run test:e2e
+pnpm.cmd --dir web run build
+pnpm.cmd --dir web run typecheck
+pnpm.cmd --dir web run test:e2e
 ```
 
 ## VectorBT comparison checks

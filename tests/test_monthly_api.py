@@ -1,6 +1,6 @@
 import json
 
-from fastapi.testclient import TestClient
+from local_client import TestClient
 
 from research.api import create_app
 

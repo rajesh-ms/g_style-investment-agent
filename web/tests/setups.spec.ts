@@ -2,6 +2,7 @@ import { expect, test, type Page } from "./journal";
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const result = (page: Page) => page.getByRole("region", { name: "Setup replay" });
+const catalog = "**/api/desk/market/catalog";
 
 async function example(page: Page) {
   await page.goto("/?tool=setups");
@@ -10,6 +11,48 @@ async function example(page: Page) {
   await load.press("Enter");
   await expect(page.getByRole("combobox", { name: "Symbol", exact: true })).toHaveValue("EXAMPLE-02");
 }
+
+test("a failed setup catalog can be retried and only an empty catalog prompts an import", async ({ page }) => {
+  await page.route(catalog, r => r.fulfill({ status: 409 }));
+  await page.goto("/?tool=setups");
+  const alert = page.getByRole("main").getByRole("alert");
+  const empty = page.getByText(/No reviewed prices/);
+  await expect(alert).toContainText(/market catalog.*archive/i);
+  await expect(empty).toHaveCount(0);
+  await expect(button(page, "Review setup")).toBeDisabled();
+  await page.unroute(catalog);
+  await page.route(catalog, r => r.fulfill({ json: { feeds: [null] } }), { times: 1 });
+  await button(page, "Retry market catalog").press("Enter");
+  await expect(alert).toContainText(/market catalog.*server/i);
+  await expect(empty).toHaveCount(0);
+  await expect(button(page, "Review setup")).toBeDisabled();
+  await button(page, "Retry market catalog").press("Enter");
+  await button(page, "Load fictional example").click();
+  await button(page, "Review setup").click();
+  await expect(page.getByRole("region", { name: "Setup preview" })).toBeVisible();
+  await expect(alert).toHaveCount(0);
+
+  await page.route(catalog, r => r.fulfill({ json: { feeds: [] } }));
+  await page.reload();
+  await expect(empty).toBeVisible();
+  await expect(alert).toHaveCount(0);
+  await expect(button(page, "Review setup")).toBeDisabled();
+});
+
+test("a saved setup opens before the catalog responds and survives a network error", async ({ page }) => {
+  await example(page);
+  await button(page, "Review setup").click();
+  await button(page, "Confirm setup").click();
+  await expect(result(page)).toBeVisible();
+  const gate = Promise.withResolvers<void>();
+  await page.route(catalog, async r => { await gate.promise; await r.abort(); });
+  await page.reload();
+  await expect(result(page)).toContainText("Fictional breakout");
+  gate.resolve();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText(/market catalog.*server/i);
+  await button(page, "Replay setup").click();
+  await expect(result(page).getByRole("status")).toContainText(/replay matched/i);
+});
 
 test("review a versioned rule, step through the close and reopen the trigger", async ({ page }) => {
   await example(page);

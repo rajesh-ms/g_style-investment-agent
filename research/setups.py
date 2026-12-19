@@ -109,6 +109,7 @@ def _track(rule: Rule, bars: list[dict]) -> dict:
 
 
 def install(router: APIRouter, book: StudyBook, market_root: Path) -> None:
+    @market.read_operation()
     def evaluate(saved: dict) -> dict:
         inputs = saved["inputs"]
         body = Request.model_validate(inputs)
@@ -127,6 +128,7 @@ def install(router: APIRouter, book: StudyBook, market_root: Path) -> None:
 
     book.register("setup", evaluate)
 
+    @market.read_operation()
     def prepare(body: Request) -> dict:
         inputs = body.model_dump(include=set(Request.model_fields))
         try:
@@ -147,7 +149,7 @@ def install(router: APIRouter, book: StudyBook, market_root: Path) -> None:
     def submit(body: Submission):
         identity = str(body.submission_id)
         request = body.model_dump(mode="json")
-        with book.guard(identity):
+        with book.guard(identity), market.read_operation():
             if prior := book.previous(identity, request):
                 return prior
             saved = prepare(body)

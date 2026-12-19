@@ -1,0 +1,130 @@
+"""Local, append-only research runs. A run owns its snapshot, not a fixture path."""
+
+import json
+import sqlite3
+from contextlib import closing, contextmanager
+from dataclasses import asdict
+from datetime import UTC, datetime
+from decimal import InvalidOperation
+from hashlib import sha256
+from pathlib import Path
+from uuid import uuid4
+
+from .margins import Source, compare
+from .verification import BLOCKED, verify
+
+
+VERSION = "operating-margin/v1"
+
+
+class IntegrityError(Exception):
+    """The saved run cannot be verified."""
+
+
+def canonical(data: object) -> str:
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def utc(value: datetime) -> str:
+    if value.utcoffset() is None:
+        raise ValueError("Timestamp requires an offset")
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def snapshot(path: Path, decision_at: datetime) -> tuple[list[dict], bool]:
+    rows = json.loads(path.read_text("utf-8"))
+    selected = []
+    undated = False
+    for row in rows:
+        try:
+            available = datetime.fromisoformat(row["available_at"])
+            if available <= decision_at:
+                selected.append({**row, "available_at": utc(available)})
+        except (KeyError, ValueError, TypeError, OverflowError):
+            undated = True
+    return sorted(selected, key=lambda row: str(row.get("source_id", ""))), undated
+
+
+def digest(decision_at: str, rows: list[dict], undated: bool) -> str:
+    manifest = canonical({"decision_at": decision_at, "sources": rows, "undated": undated})
+    return sha256(manifest.encode("utf-8")).hexdigest()
+
+
+def evaluate(rows: list[dict], decision_at: datetime, undated: bool) -> tuple[dict, list]:
+    if undated or any(not all(isinstance(value, str) for value in row.values()) for row in rows):
+        return asdict(BLOCKED), []
+    try:
+        docs = tuple(Source.from_record(row) for row in rows)
+        if any(not d.revenue.is_finite() or not d.operating_income.is_finite() for d in docs):
+            return asdict(BLOCKED), []
+    except (KeyError, ValueError, TypeError, InvalidOperation):
+        return asdict(BLOCKED), []
+    result = compare(docs, decision_at)
+    answer = verify(result, docs)
+    inputs = []
+    if answer.status == "verified":
+        for item in result.inputs:
+            inputs.append({
+                **asdict(item), "locator": item.locator, "value": str(item.value),
+                "available_at": utc(item.available_at),
+            })
+    return asdict(answer), inputs
+
+
+class Journal:
+    def __init__(self, path: Path):
+        self.path = path
+
+    @contextmanager
+    def connect(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS runs (
+                    run_id TEXT PRIMARY KEY, decision_at TEXT NOT NULL,
+                    sources TEXT NOT NULL, undated INTEGER NOT NULL, snapshot_digest TEXT NOT NULL,
+                    formula_version TEXT NOT NULL, answer TEXT NOT NULL
+                )
+            """)
+            yield conn
+
+    def create(self, source_path: Path, decision_at: datetime) -> dict:
+        rows, undated = snapshot(source_path, decision_at)
+        answer, _ = evaluate(rows, decision_at, undated)
+        cutoff = utc(decision_at)
+        run = {
+            "run_id": str(uuid4()), "decision_at": cutoff,
+            "snapshot_digest": digest(cutoff, rows, undated), "formula_version": VERSION,
+            "answer": answer,
+        }
+        with self.connect() as conn:
+            conn.execute("""
+                INSERT INTO runs (run_id, decision_at, sources, undated, snapshot_digest, formula_version, answer)
+                VALUES (:run_id, :decision_at, :sources, :undated, :snapshot_digest, :formula_version, :answer)
+            """, {**run, "sources": canonical(rows), "undated": undated, "answer": canonical(answer)})
+        return run
+
+    def read(self, run_id: str, *, replay: bool = False) -> dict:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+        if row is None:
+            raise LookupError(run_id)
+        run = dict(row)
+        try:
+            rows = json.loads(run.pop("sources"))
+            undated = bool(run.pop("undated"))
+            cutoff = run["decision_at"]
+            if (run["formula_version"] != VERSION
+                    or run["snapshot_digest"] != digest(cutoff, rows, undated)):
+                raise IntegrityError
+            recalculated, inputs = evaluate(rows, datetime.fromisoformat(cutoff), undated)
+            if canonical(recalculated) != run["answer"]:
+                raise IntegrityError
+            run["answer"] = json.loads(run["answer"])
+        except (TypeError, ValueError, KeyError, OverflowError) as error:
+            raise IntegrityError from error
+        if replay:
+            run.update(replay_status="matched", inputs=inputs)
+        return run

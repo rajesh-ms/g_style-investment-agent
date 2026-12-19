@@ -1,0 +1,111 @@
+from datetime import datetime, timedelta
+
+import pytest
+
+from research.forecast import example
+
+
+def test_next_open_is_exclusive_and_backdating_refused():
+    from research.forecast.shadow import eligible
+    data = example.dataset()
+    cut = "2026-12-18"
+    at = datetime.fromisoformat("2026-12-18T22:00:00Z")
+    with pytest.raises(ValueError):
+        eligible(data, cut, at)
+    assert eligible(data, cut, at, simulated=True) == "simulated"
+    for stamp in (at-timedelta(seconds=1), datetime.fromisoformat("2026-12-21T14:30:00Z")):
+        with pytest.raises(ValueError):
+            eligible(data, cut, stamp, simulated=True)
+    with pytest.raises(ValueError):
+        eligible(data, "2026-03-18", datetime.fromisoformat("2026-03-18T22:00:00Z"), simulated=True)
+
+
+def test_shadow_split_abstention_and_late_expiry():
+    from research.forecast.shadow import resolve
+    cut = "2026-12-18"
+    cases = [dict(cut=cut, end="2027-03-31", symbol=s, price=100, status="pending",
+                  actual=None, predictions={}, reason=None) for s in ["AAA","BBB","CCC"]]
+    actual = dict(symbol="AAA", close="55", split="2", available_at="2027-03-31T21:00:00Z",
+                  session="2027-03-31", basis="as_traded", action="split", source="evidence")
+    unavailable = dict(actual, symbol="BBB", action="merger")
+    expiry = datetime.fromisoformat("2027-04-02T22:00:00Z")
+    with pytest.raises(ValueError):
+        resolve(cases, [actual], expiry)
+    complete = resolve(cases, [actual, unavailable, dict(actual,symbol="CCC")], expiry)
+    assert complete[0]["actual"] == 110
+    assert complete[1]["status"] == "abstained"
+    assert cases[0]["status"] == "pending"
+    assert {r["status"] for r in resolve(cases, [], expiry+timedelta(seconds=1))} == {"expired"}
+    with pytest.raises(ValueError):
+        resolve(cases, [actual], expiry+timedelta(seconds=1))
+
+
+def test_confirm_full_cohort_and_preserve_prior_score(tmp_path):
+    from uuid import uuid4
+    from research.forecast.service import Lab
+    from research.journal import Journal
+    now = datetime.fromisoformat("2026-12-18T22:00:00Z")
+    lab = Lab(Journal(tmp_path/"lab.db"),clock=lambda:now)
+    def submit(draft):
+        preview=lab.preview(draft)
+        assert "summary" not in preview and "actual" not in preview
+        return lab.submit(draft,preview["preview_digest"],str(uuid4()))
+    saved=submit(dict(action="shadow",dataset_id="example",cuts=["2026-12-18"]))
+    assert saved["mode"]=="simulated"
+    quotes=[dict(symbol=c["symbol"],close="55",split="2",available_at="2027-03-31T21:00:00Z",
+                 session="2027-03-31",basis="as_traded",action="split",source="practice")
+            for c in saved["result"]["cases"]]
+    now=datetime.fromisoformat("2027-03-31T22:30:00Z")
+    request=dict(action="resolve",parent_id=saved["id"],observations=quotes)
+    first=submit(request)
+    assert first["result"]["summary"]["models"]["combined"]["scored"]==8
+    with pytest.raises(ValueError):
+        submit(request)
+    now=datetime.fromisoformat("2027-05-01T21:00:00Z")
+    corrected=submit(dict(action="correct",parent_id=first["id"],reason="Issuer correction",
+                          observations=[dict(q,close="60",source="revised") for q in quotes]))
+    assert corrected["result"]["cases"][0]["actual"]==120
+    assert lab.read(first["id"])["result"]["cases"][0]["actual"]==110
+    assert lab.read(saved["id"])["result"]["cases"][0]["actual"] is None
+
+
+def test_timely_partial_intake_is_graded_together_after_deadline(tmp_path):
+    from uuid import uuid4
+    from research.forecast.service import Lab
+    from research.journal import Journal
+    now=datetime.fromisoformat("2026-12-18T22:00:00Z")
+    lab=Lab(Journal(tmp_path/"lab.db"), clock=lambda:now)
+    def submit(draft):
+        preview=lab.preview(draft)
+        assert "scores" not in preview and "cases" not in preview
+        return lab.submit(draft,preview["preview_digest"],str(uuid4()))
+    saved=submit(dict(action="shadow",dataset_id="example",cuts=["2026-12-18"]))
+    now=datetime.fromisoformat("2027-04-01T10:00:00Z")
+    quote=dict(symbol="EXAMPLE-01",close="50",split="1",action="none",basis="as_traded",
+               session="2027-03-31",available_at="2027-03-31T22:00:00Z",source="practice")
+    request=dict(action="intake",parent_id=saved["id"],observations=[quote])
+    posted=submit(request)
+    assert posted["result"]["count"] == 1 and "cases" not in posted["result"]
+    with pytest.raises(ValueError):
+        submit(request)
+    now=datetime.fromisoformat("2027-04-03T10:00:00Z")
+    final=submit(dict(action="resolve",parent_id=saved["id"],observations=[]))
+    score=final["result"]["summary"]["models"]["combined"]
+    assert score["scored"]==1 and score["expired"]==7
+    assert lab.read(final["id"])==final
+
+
+def test_other_dataset_with_target_blocks_registration(tmp_path):
+    from research.forecast.service import Lab
+    from research.forecast.archive import save
+    from research.journal import Journal
+    from uuid import uuid4
+    now=datetime.fromisoformat("2026-12-18T22:00:00Z")
+    lab=Lab(Journal(tmp_path/"lab.db"), clock=lambda:now)
+    data = example.dataset()
+    data["outcomes"].append(dict(symbol="EXAMPLE-01", cut="2026-12-18",end="2027-03-31",
+                                 actual=110,available_at="2027-03-31T22:00:00Z"))
+    save(lab.root,data)
+    draft=dict(action="shadow",dataset_id="example",cuts=["2026-12-18"])
+    with pytest.raises(ValueError):
+        lab.submit(draft,lab.preview(draft)["preview_digest"],str(uuid4()))

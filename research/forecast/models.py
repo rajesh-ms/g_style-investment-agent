@@ -92,11 +92,11 @@ def _sample(history, name):
             if isfinite(ratio) and ratio > 0:
                 ratios.append(ratio)
                 dates.add(case["end"])
-    return np.sort(ratios), len(dates)
+    return np.sort(ratios), dates
 
 
 def _sufficient(ratios, dates):
-    return len(ratios) >= _MIN_CASES and dates >= _MIN_DATES
+    return len(ratios) >= _MIN_CASES and len(dates) >= _MIN_DATES
 
 
 def _direction(point, price):
@@ -195,22 +195,25 @@ def verify_prediction(name, price, result):
         raise ValueError("Inconsistent forecast output.")
 
 
-def _ar(train, test, y):
-    def complete(row):
-        return all(row["features"].get(k) is not None for k in _LAGS)
+def _complete(row):
+    return all(row["features"].get(k) is not None for k in _LAGS)
 
-    keep = [complete(row) for row in train]
-    prior = [row for row, ok in zip(train, keep) if ok]
+
+def _ar(prior, test, y):
     out = np.full(len(test), np.nan)
     if len(prior) >= _MIN_AR:
-        ready = [complete(row) for row in test]
+        ready = [_complete(row) for row in test]
         rows = prior + [row for row, ok in zip(test, ready) if ok]
         values, missing = _design(rows, _LAGS, len(prior))
-        out[ready] = _ridge(values, missing, y[keep])
+        out[ready] = _ridge(values, missing, y)
     return out
 
 
-def _forecast_cut(train, test, history, controls_only=False):
+def _bounds(n=0, ends=()):
+    return dict(training=n, earliest=min(ends, default=None), latest=max(ends, default=None))
+
+
+def _forecast_cut(train, test, history, details, controls_only=False):
     prices = np.array([row["price"] for row in test], dtype=float)
     if not train:
         flat = _calibrate(prices, prices, _sample(history, "flat"))
@@ -229,7 +232,9 @@ def _forecast_cut(train, test, history, controls_only=False):
     if not controls_only:
         tree = _fit(models_tree.boost, np.column_stack((values, missing)), y)
         returns["tree"] = tree if isinstance(tree, _Unavailable) else np.clip(tree, -_POINT_CAP, _POINT_CAP)
-        returns["ar"] = _fit(_ar, train, test, y)
+        keep = [_complete(row) for row in train]
+        prior = [row for row, ok in zip(train, keep) if ok]
+        returns["ar"] = _fit(_ar, prior, test, y[keep])
         gaps = [returns[name] for name in _WEIGHTS if isinstance(returns[name], _Unavailable)]
         if gaps:
             returns["blend"] = _Unavailable("Blend component unavailable", failed=any(g.failed for g in gaps))
@@ -242,6 +247,18 @@ def _forecast_cut(train, test, history, controls_only=False):
             returns["corrected"] = np.clip(corrected, -_POINT_CAP, _POINT_CAP)
         else:
             returns["corrected"] = _Unavailable("Insufficient settled combined predictions")
+    if details is not None:
+        fitted = _bounds(len(train), [r["end"] for r in train])
+        for name, arm in returns.items():
+            if isinstance(arm, _Unavailable) or name in ("flat", "blend"):
+                details[name] = _bounds()
+            elif name == "ar":
+                if len(prior) >= _MIN_AR:
+                    details[name] = _bounds(len(prior), [r["end"] for r in prior])
+            elif name == "corrected":
+                details[name] = _bounds(len(combined[0]), combined[1])
+            else:
+                details[name] = fitted.copy()
     results = [{} for _ in test]
     for name, arm in returns.items():
         if isinstance(arm, _Unavailable):
@@ -269,7 +286,9 @@ def settled_window(train, history, cut):
 
     def settled(row):
         available = row.get("available_at")
-        return row["end"] < cut and (available is None or instant(available) < cutoff)
+        replaced = row.get("superseded_at")
+        return (row["end"] < cut and (available is None or instant(available) < cutoff)
+                and (replaced is None or instant(replaced) >= cutoff))
 
     eligible = [r for r in train if settled(r) and r.get("y") is not None and not r.get("reason")]
     past = [r for r in history if settled(r) and r.get("status", "resolved") == "resolved"]
@@ -298,7 +317,7 @@ def _exact_endpoints(row):
     return row.get("challenger_eligible", True) and not challenger_gap(row, row)
 
 
-def forecast_window(train, test, history):
+def forecast_window(train, test, history, *, details=None):
     """Fit a settled window, keeping strict combined points for later correction."""
     valid, exact = [], []
     results = [None] * len(test)
@@ -310,6 +329,8 @@ def forecast_window(train, test, history):
             valid.append(i)
             if not challenger_gap(row):
                 exact.append(i)
+    if details is not None:
+        details.update({name: dict(_bounds(), calibration=0) for name in manifest()["models"]})
     if not valid:
         return results, strict
 
@@ -317,11 +338,11 @@ def forecast_window(train, test, history):
     past = [dict(c, predictions=c.get("strict_predictions", c["predictions"]))
             for c in history if _exact_endpoints(c)]
     if exact:
-        fitted = _forecast_cut(clean, [test[i] for i in exact], past)
+        fitted = _forecast_cut(clean, [test[i] for i in exact], past, details)
         for i, forecast in zip(exact, fitted, strict=True):
             strict[i] = results[i] = forecast
     if len(clean) != len(train) or len(past) != len(history) or valid != exact:
-        controls = _forecast_cut(train, [test[i] for i in valid], history, controls_only=True)
+        controls = _forecast_cut(train, [test[i] for i in valid], history, details, controls_only=True)
         for i, control in zip(valid, controls, strict=True):
             candidates = strict[i]
             if candidates is None:
@@ -329,6 +350,9 @@ def forecast_window(train, test, history):
                 candidates = {name: _withheld(gap) for name in manifest()["models"]}
             results[i] = {name: control[name] if name in CONTROLS else result
                           for name, result in candidates.items()}
+    if details is not None:
+        for name, counts in details.items():
+            counts["calibration"] = max(result[name]["n"] for result in results)
     return results, strict
 
 

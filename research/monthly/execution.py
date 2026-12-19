@@ -16,15 +16,33 @@ def _liquidity(state, snapshot):
     return state["liquidity"] | {m["id"]: m["liquidity"] for m in snapshot["members"]}
 
 
-def _order(k, delta, price, liquidity):
-    cap = floor(liquidity.get(k, 0) / 1000 / price)
-    return dict(id=k, side="buy" if delta > 0 else "sell", requested=abs(delta),
-                reference=price, quantity=min(floor(abs(delta)), cap),
-                limit=1.01 * price if delta > 0 else None)
+def _reference(price, split, dividend):
+    return max(0, price / split - dividend) if split != 1 or dividend else price
+
+
+def _orders(budgets, shares, prices, liquidity, tape):
+    orders = []
+    for k, dollars in budgets.items():
+        bar = tape.get(k, {})
+        split = bar.get("split", 1)
+        price = _reference(prices[k], split, bar.get("dividend", 0))
+        held = shares.get(k, 0) * split
+        goal = floor(dollars / price) if price else 0
+        delta = goal - held
+        if delta:
+            cap = floor(liquidity.get(k, 0) / 1000 / price) if price else 0
+            orders.append(dict(id=k, side="buy" if delta > 0 else "sell", requested=abs(delta),
+                               reference=price, quantity=min(floor(abs(delta)), cap),
+                               limit=1.01 * price if delta > 0 else None))
+    return orders
 
 
 def intent(state: dict, snapshot: dict, targets: list[str] | None) -> dict:
     """Freeze desired differences before auction-specific cash and fill constraints."""
+    return _plan(state, snapshot, targets, {})
+
+
+def _plan(state, snapshot, targets, tape):
     shares = state["shares"]
     members = {m["id"]: m for m in snapshot["members"]}
     prices = {k: m["price"] for k, m in members.items()} | state["prices"]
@@ -35,28 +53,27 @@ def intent(state: dict, snapshot: dict, targets: list[str] | None) -> dict:
         selected = set(targets)
         if len(selected) != len(targets) or not selected <= members.keys():
             raise ValueError("Targets must be distinct snapshot members")
-        for k in [*sorted(shares.keys() - selected), *targets]:
-            price = prices[k]
-            goal = floor(equity / len(targets) / price) if k in selected else 0
-            delta = goal - shares.get(k, 0)
-            if delta:
-                orders.append(_order(k, delta, price, liquidity))
+        budgets = dict.fromkeys(sorted(shares.keys() - selected), 0)
+        budgets.update({k: equity / len(targets) for k in targets})
+        orders = _orders(budgets, shares, prices, liquidity, tape)
     return dict(equity=equity, orders=orders)
 
 
 def _adjust(order, bar):
     if bar.get("terminal"):
         order["terminal"] = bar["terminal"]
+    if "ideal" not in order:  # Original sizing already includes this session's actions.
+        order["ideal"] = bar.get("open")
+        return
     split, dividend = bar.get("split", 1), bar.get("dividend", 0)
     if split != 1 or dividend:
         order["quantity"] = floor(order["quantity"] * split)
         order["requested"] = floor(order["requested"] * split)
-        order["reference"] = max(0, order["reference"] / split - dividend)
+        order["reference"] = _reference(order["reference"], split, dividend)
         if order["side"] == "buy":
             order["limit"] = order["reference"] * 1.01
         if order.get("ideal") is not None:
             order["ideal"] = order["ideal"] / split - dividend
-    order.setdefault("ideal", bar.get("open"))
 
 
 def _auction(pending, day, tape, cash, fee, slippage, retry):
@@ -80,13 +97,13 @@ def _auction(pending, day, tape, cash, fee, slippage, retry):
         elif not submitted:
             status = "deferred" if deferred else "rejected"
         elif bar.get("halted"):
-            q, deferred, status = 0, 0, "halted"
+            q, status = 0, "halted"
         elif not opening or volume is None:
-            q, deferred, status = 0, 0, "missing"
+            q, status = 0, "missing"
         elif buy and price > order["limit"]:
-            q, deferred, status = 0, 0, "limit"
+            q, status = 0, "limit"
         elif not q:
-            q, deferred, status = 0, 0, "volume"
+            status = "volume"
         elif not buy and q * price < fee:
             q, status = 0, "rejected"
         else:
@@ -109,7 +126,7 @@ def execute(state: dict, snapshot: dict, targets: list[str] | None, bars: dict, 
             or type(delay) is not int or not 0 <= delay < len(days) - 1
             or recovery is not None and not 0 <= recovery <= 1):
         raise ValueError("Invalid execution assumptions")
-    plan = intent(state, snapshot, targets)
+    plan = _plan(state, snapshot, targets, bars.get(days[0], {}))
     start = plan["equity"]
     cash = state["cash"]
     shares = state["shares"].copy()
@@ -121,6 +138,7 @@ def execute(state: dict, snapshot: dict, targets: list[str] | None, bars: dict, 
         prices.setdefault(k, m["price"])
         sectors[k] = m["sector"]
     pnl = defaultdict(float, {k: -q * prices[k] for k, q in shares.items()})
+    weights = defaultdict(float)
     orders, daily, actions = [], [], []
     issues = [] if snapshot.get("complete", True) and targets is not None else ["Missing roster or targets"]
     if not start:
@@ -136,8 +154,8 @@ def execute(state: dict, snapshot: dict, targets: list[str] | None, bars: dict, 
         tape = bars.get(day, {})
         if exit_open:
             liquidity = snapshot.get("exit_liquidity", liquidity)
-            pending = [_order(k, -shares[k], prices[k], liquidity)
-                       for k in sorted(shares.keys() - unresolved)]
+            budgets = dict.fromkeys(sorted(shares.keys() - unresolved), 0)
+            pending = _orders(budgets, shares, prices, liquidity, tape)
         for k in list(shares):
             if k in unresolved:
                 continue
@@ -146,7 +164,7 @@ def execute(state: dict, snapshot: dict, targets: list[str] | None, bars: dict, 
             if split == 1 and not dividend and not bar.get("terminal"):
                 continue
             shares[k] *= split
-            prices[k] = max(0, prices[k] / split - dividend)
+            prices[k] = _reference(prices[k], split, dividend)
             distribution = shares[k] * dividend
             event = dict(session=day, id=k, split=split, dividend=distribution,
                          terminal=bar.get("terminal"), proceeds=None)
@@ -211,13 +229,12 @@ def execute(state: dict, snapshot: dict, targets: list[str] | None, bars: dict, 
                 issues.append(f"{day} {k}: incomplete liquidation")
         equity = cash + fsum(q * prices[k] for k, q in shares.items())
         daily.append(dict(session=day, equity=equity))
+        if day == days[-2] and equity:
+            for k, q in shares.items():
+                weights[sectors[k]] += q * prices[k] / equity
 
-    weights = defaultdict(float)
     for k, q in shares.items():
-        value = q * prices[k]
-        pnl[k] += value
-        if equity:
-            weights[sectors[k]] += value / equity
+        pnl[k] += q * prices[k]
     if not isclose(start + fsum(pnl.values()), equity, abs_tol=1e-7):
         raise ArithmeticError("Monthly ledger does not reconcile")
     carried = dict(cash=cash, shares=shares, unresolved=sorted(unresolved),

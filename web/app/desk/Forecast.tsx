@@ -62,6 +62,7 @@ function Confirmation({ journal }: { journal: Journal }) {
   const name = review ? "Review preview" : "Run preview";
   return <section className="answer" aria-label={name} tabIndex={-1} ref={focus}>
     <h2>{name}</h2>
+    {retry && <p>Submission ID: <code>{confirmation.id}</code></p>}
     <p>{review ? `${draft.symbol} · ${draft.cut} · ${modes[draft.mode]}` : `Dataset ${draft.dataset_id}`}
       {" · "}{cohort(preview.mode)}</p>
     <p>{preview.rows} rows · {preview.gaps} gaps · Cost: {preview.cost ?? "unknown"}</p>
@@ -74,7 +75,7 @@ function Confirmation({ journal }: { journal: Journal }) {
     </Table>}
     {preview.outbound ? <details open>
       <summary>Permitted outbound content</summary>
-      <pre tabIndex={0}>{JSON.stringify(preview.outbound, null, 2)}</pre>
+      <pre role="region" aria-label="Permitted outbound content" tabIndex={0}>{JSON.stringify(preview.outbound, null, 2)}</pre>
     </details> : <p>No outbound content.</p>}
     <div className="row controls">
       <button className="primary" disabled={!!busy} onClick={confirm}>
@@ -130,7 +131,7 @@ export function Forecast() {
             {{review:"Evidence review",run:"Forecast run",shadow:"Shadow registration",holdout:"Holdout",
               resolve:"Outcome settlement",correct:"Linked correction"}[item.action]} · {utc(item.created_at)}
           </a>
-          <small>{item.status} · {item.dataset_id} · {item.id}</small>
+          <small>Receipt: {item.status}{item.review_status && ` · Review: ${item.review_status}`} · {item.dataset_id} · {item.id}</small>
         </li>)}
       </ol>
     </section>}

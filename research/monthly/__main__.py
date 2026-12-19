@@ -16,6 +16,8 @@ def _run(desk, args):
         return dict(records=desk.history())
     if command == "read":
         return desk.read(args.identity)
+    if command == "interrupt":
+        return desk.interrupt(args.identity)
     if command == "import":
         return dict(dataset_id=desk.ingest(args.file.read_bytes()))
     if command == "demo":
@@ -54,7 +56,7 @@ def main(argv=None):
     register.add_argument("--top", type=int, default=50)
     register.add_argument("--previous")
     register.add_argument("--candidate")
-    for name in ("evaluate", "settle", "correct", "read"):
+    for name in ("evaluate", "settle", "correct", "read", "interrupt"):
         command = sub.add_parser(name)
         command.add_argument("identity")
         if name in ("settle", "correct"):

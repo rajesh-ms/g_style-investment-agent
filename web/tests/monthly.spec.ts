@@ -78,6 +78,45 @@ test("registration shows frozen intent without claiming fills or a settled resul
   await expect(report.getByRole("table", { name: "Registered intent" })).toContainText(/EX-1.*buy.*14.*10.*\$55.00.*\$55.55/);
   await expect(report).toContainText("$100,000.00");
   await expect(report.getByRole("table", { name: "Monthly accounts" })).toHaveCount(0);
+  await expect(report.getByRole("region", { name: "Monthly inspector" })).toContainText(/ranking outcomes pending/i);
+});
+
+test("simulated settlement opens its snapshot and distinguishes carried accounts from rankings", async ({ page }) => {
+  const earlier = "2024-12-31";
+  const settlement = { ...record, mode: "simulated", action: "settle", result: {
+    months: [{ ...months[0], mode: "fictional" }],
+    accounts: { "ridge_0.1": { periods: [{ cut: earlier, equity: 99000, index_return: null }, period] } },
+  } };
+  await page.route(`${endpoint}/${record.id}`, route => route.fulfill({ json: settlement }));
+  await page.goto(saved);
+  const inspector = page.getByRole("region", { name: "Monthly inspector" });
+  const date = inspector.getByLabel("Decision month");
+  await expect(date).toHaveValue(cut);
+  await expect(page.getByRole("heading", { name: /simulated paper.*fictional.*settlement/i })).toBeVisible();
+  await expect(inspector).toContainText("Spearman ρ: 0.8");
+  await date.selectOption(earlier);
+  await expect(inspector).toContainText(/carried.*no snapshot/i);
+  await expect(inspector).toContainText("$99,000.00");
+  await expect(inspector).toContainText(/ranking outcomes pending/i);
+  await expect(inspector.getByRole("table", { name: "Monthly rankings" })).toHaveCount(0);
+});
+
+test("unresolved payouts show provisional prices and recovery bounds by account", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.route(`${endpoint}/${record.id}`, route => route.fulfill({ json: { ...record, result: {
+    accounts: { momentum: { periods: [{ ...period, complete: false, unresolved_weight: .1 }] } },
+    recovery_bounds: [
+      { recovery: 0, verdict: "inconclusive", equity: { momentum: 90000, equal_weight: 89000 } },
+      { recovery: 1, verdict: "paper", equity: { equal_weight: 99000, momentum: 100000 } },
+    ],
+  } } }));
+  await page.goto(saved);
+  await expect(page.getByRole("figure", { name: /daily equity/i })).toContainText(/carried.*provisional/i);
+  const bounds = page.getByRole("table", { name: /recovery bounds/i });
+  await expect(bounds.getByRole("columnheader")).toHaveText(["Assumed recovery", "Verdict", "momentum", "equal_weight"]);
+  await expect(bounds.getByRole("row").nth(1)).toContainText(/0%.*inconclusive.*\$90,000.00.*\$89,000.00/i);
+  await expect(bounds.getByRole("row").nth(2)).toContainText(/100%.*paper.*\$100,000.00.*\$99,000.00/i);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
 });
 
 for (const width of [360, 1280]) {
@@ -154,12 +193,14 @@ for (const width of [360, 1280]) {
   test(`history distinguishes simulated corrections and rejects mismatched records at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     const correction = { ...record, id: "22222222-2222-4222-8222-222222222222",
-      mode: "simulated", action: "correct", status: "failed", parent_id: record.id };
+      mode: "simulated", origin: "as_of", action: "correct", status: "failed", parent_id: record.id };
     await page.route(endpoint, route => route.fulfill({ json: { records: [correction, record] } }));
     await page.route(`${endpoint}/*`, route =>
       route.fulfill({ json: { ...correction, result: { reason: "Check inputs and timing." } } }));
     await page.goto(desk);
-    await page.getByRole("link", { name: /simulated.*correct/i }).press("Enter");
+    const entry = page.getByRole("link", { name: /simulated.*correct/i });
+    await expect(entry).toContainText(/historical as-of/i);
+    await entry.press("Enter");
     await expect(page).toHaveURL(`${desk}&record=${correction.id}`);
     const main = page.getByRole("main");
     await expect(main).toContainText(/simulated.*failed/i);

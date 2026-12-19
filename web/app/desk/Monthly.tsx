@@ -18,6 +18,7 @@ const actions = {
 };
 type Entry = {
   id: string; mode?: keyof typeof origins; action?: keyof typeof actions; status?: string;
+  origin?: keyof typeof origins;
   created_at?: string; parent_id?: string; dataset_id?: string; digest?: string;
   result?: Result;
 };
@@ -26,6 +27,7 @@ type Member = {
   momentum?: Value; recent?: Value; volatility?: Value; available_at?: string;
 };
 type Month = {
+  mode?: keyof typeof origins;
   cut?: string; cutoff?: string; first?: string; end?: string; digest?: string;
   complete?: boolean; regime?: string; ideal_equal_return?: Value;
   members?: Member[]; excluded?: { id: string; reason?: string }[];
@@ -64,6 +66,7 @@ type Result = {
     intervals?: Record<string, Value[] | null>; regimes?: Record<string, Value>;
   };
   stresses?: Record<string, Value>;
+  recovery_bounds?: { recovery: Value; verdict?: string; equity: Record<string, Value> }[];
   trials?: { model?: string; stage?: string; mean_excess?: Value }[];
   negative_control?: { repetitions?: number; flagged?: boolean; flagged_models?: string[] };
 };
@@ -71,8 +74,10 @@ const number = (n?: Value) => n == null ? "—" : n.toLocaleString("en-US", { ma
 
 function title(row: Entry) {
   const origin = row.mode && origins[row.mode];
+  const source = row.result?.months?.[0]?.mode ?? row.origin;
   const action = row.action && actions[row.action];
-  return `${origin ?? "Unknown origin"} · ${action ?? "Unknown action"}`;
+  return [origin ?? "Unknown origin", row.mode === "simulated" && source && origins[source],
+    action ?? "Unknown action"].filter(Boolean).join(" · ");
 }
 
 async function read(id: string | null) {
@@ -129,7 +134,7 @@ function Portfolio({ result }: { result: Result }) {
       <p key={name}><strong>{name}: incomplete or unresolved exposure.</strong> Marks are provisional.</p>)}
     {values.length ? <>
       <figure className={desk.chart}>
-        <figcaption>Daily equity in USD. Gaps indicate missing marks.
+        <figcaption>Daily equity in USD. When a price is missing, the last adjusted price is carried forward. These values are provisional.
           <span className={desk.legend}>{models.map((name, i) => <span key={name}>
             <svg height="12" aria-hidden="true"><line x1="1" y1="6" x2="25" y2="6" {...lines[i]} /></svg>
             {name}</span>)}</span>
@@ -281,7 +286,7 @@ function Inspector({ result }: { result: Result }) {
   const cuts = [...new Set([...months.map(m => m.cut),
     ...Object.values(accounts).flatMap(a => a.periods?.map(p => p.cut) ?? [])]
     .filter((cut): cut is string => !!cut))].sort();
-  const [cut, setCut] = useState(cuts[0]);
+  const [cut, setCut] = useState(months[0]?.cut ?? cuts[0]);
   const [choice, setChoice] = useState(result.leader);
   if (!cut && !Object.keys(intents ?? {}).length) return null;
   const month = months.find(m => m.cut === cut);
@@ -294,6 +299,8 @@ function Inspector({ result }: { result: Result }) {
     ...Object.keys(month?.targets ?? {}), ...Object.keys(rows)])];
   const model = choice && models.includes(choice) ? choice : models[0] ?? "";
   const intent = intents?.[model];
+  const carried = !month && !!rows[model];
+  const pending = result.decision?.verdict === "pending" || (carried && !rows[model].quality);
   return <section className={desk.division} aria-label="Monthly inspector">
     <h2>Monthly inspector</h2>
     <div className={desk.fields}>
@@ -309,6 +316,7 @@ function Inspector({ result }: { result: Result }) {
         </select>
       </label>
     </div>
+    {carried && <p>Carried account period. No snapshot for this month in this record.</p>}
     {month && <>
       <p>Cutoff: {month.cutoff ? utc(month.cutoff) : "—"} · Regime: {month.regime ?? "—"}</p>
       <small>Entry {month.first ?? "—"} · Exit {month.end ?? "—"}</small>
@@ -331,14 +339,26 @@ function Inspector({ result }: { result: Result }) {
     {!!Object.keys(rows).length && <Ledger key={`${cut}:${model}`} rows={rows} model={model} />}
     {month?.ideal_equal_return != null && <p>Ideal equal weight: {signed(month.ideal_equal_return)}
       {" · "}Executed net: {signed(rows.equal_weight?.net_return)}</p>}
-    <Quality quality={rows[model]?.quality} />
+    {pending && model !== "equal_weight" ? <p>Ranking outcomes pending settlement.</p> :
+      <Quality quality={rows[model]?.quality} />}
     {month && <Rankings key={cut} month={month} model={model} />}
   </section>;
 }
 
 function Evidence({ result }: { result: Result }) {
-  const { decision, stresses, trials, negative_control: control } = result;
+  const { decision, stresses, trials, negative_control: control, recovery_bounds: bounds = [] } = result;
+  const accounts = [...new Set(bounds.flatMap(row => Object.keys(row.equity)))];
   return <>
+    {!!bounds.length && <section className={desk.division}>
+      <h2>Recovery bounds</h2>
+      <p>Estimated ending equity in USD at each assumed payout, as a share of the last adjusted price.</p>
+      <Table name="Recovery bounds" columns={["Assumed recovery", "Verdict", ...accounts]}>
+        {bounds.map(row => <tr key={row.recovery}>
+          <th scope="row">{pct(row.recovery)}</th><td>{row.verdict ?? "—"}</td>
+          {accounts.map(name => <td key={name}>{usd(row.equity[name])}</td>)}
+        </tr>)}
+      </Table>
+    </section>}
     {(decision?.intervals || decision?.regimes || stresses || control) && <section className={desk.division}>
       <h2>Decision evidence</h2>
       <p>Monthly net gain over the simpler rule. Intervals show the middle 95% of block resamples.</p>

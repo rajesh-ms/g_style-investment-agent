@@ -72,6 +72,14 @@ def _instructions(record, data, symbols, benchmark):
         days.extend(quarter)
     if not days:
         raise ValueError("Select at least one quarter.")
+    instruments = {}
+    for row in data["rows"]:
+        symbol = row["symbol"]
+        if symbol in symbols or symbol == benchmark:
+            if cuts[0] <= row["cut"] <= days[-1]:
+                instrument = row.get("instrument", symbol)
+                if instruments.setdefault(symbol, instrument) != instrument:
+                    raise ValueError("Security identity changed.")
     for symbol in [*symbols, benchmark]:
         if any(cuts[0] < d <= days[-1] for d in data.get("identity_breaks", {}).get(symbol, [])):
             raise ValueError("Security identity changed.")
@@ -201,14 +209,7 @@ def _execute(payload):
 def pin(root, payload):
     """The execution snapshot stays with its journal, separate from the dataset catalog."""
     digest = fingerprint(payload)
-    path = root / "strategies" / digest
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with path.open("xb") as stream:
-            stream.write(canonical(payload).encode())
-    except FileExistsError:
-        if path.is_symlink() or sha256(path.read_bytes()).hexdigest() != digest:
-            raise IntegrityError from None
+    archive.publish(root / "strategies" / digest, canonical(payload).encode())
     return digest
 
 

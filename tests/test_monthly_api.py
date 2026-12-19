@@ -36,3 +36,23 @@ def test_cli_rejects_broken_import_without_printing_private_path(tmp_path, capsy
 
     assert main(["--db", str(tmp_path / "demo.db"), "import", str(tmp_path / "private.json")]) == 1
     assert "private.json" not in capsys.readouterr().err
+
+
+def test_monthly_interrupt_only_recovers_stopped_monthly_work(tmp_path, capsys):
+    from research.journal import Journal
+    from research.monthly import Desk
+    from research.monthly.__main__ import main
+
+    path = tmp_path / "recovery.db"
+    desk = Desk(Journal(path))
+    args = ["--db", str(path), "interrupt"]
+    desk.ledger.begin("quarterly", dict(action="review"))
+    with desk.ledger.writer("monthly"):
+        desk.ledger.begin("monthly", dict(action="monthly:settle", mode="simulated"))
+        assert main([*args, "monthly"]) == 1
+        assert desk.read("monthly")["status"] == "running"
+    assert main([*args, "quarterly"]) == 1
+    assert desk.ledger.read("quarterly")["status"] == "running"
+    assert main([*args, "monthly"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "interrupted"
+    assert desk.history()[0]["status"] == "interrupted"

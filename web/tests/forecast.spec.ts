@@ -137,6 +137,36 @@ test("matched conditions and uncertainty use date blocks, not the number of stoc
   await expect(flat).not.toContainText(/date blocks|rising/);
 });
 
+test("saved price errors and paired scores follow the selected period, including nulls", async ({ page }) => {
+  const record = await savedRun(page);
+  const summary = record.result.summary;
+  Object.assign(summary.models.tree, { median_ape: .017, mae_dollars: 2.33 });
+  const pair = summary.matched.tree.flat;
+  Object.assign(pair, {
+    probability_n: 7,
+    model: { mape: .03, median_ape: .014, mae_dollars: 2.05, bias: 0, direction: .6, down_recall: .5, brier: .13 },
+    control: { mape: .08, median_ape: .04, mae_dollars: 5, bias: -.01, direction: 0, down_recall: 0, brier: .24 },
+  });
+  await page.route(`${endpoint}/${record.id}`, route => route.fulfill({ json: record }));
+  await page.reload();
+  await page.getByLabel("Forecast model").selectOption("tree");
+  const row = page.getByRole("table", { name: "Model comparison" }).getByRole("row", { name: /tree/ });
+  await expect(row).toContainText(/1\.7%.*\$2\.33/);
+  const flat = page.getByRole("region", { name: "Against flat", exact: true });
+  const paired = flat.getByRole("table", { name: /paired scores/i });
+  await expect(flat).toContainText(/7 matched probabilities/i);
+  await expect(paired.getByRole("row", { name: /tree/ }).getByRole("cell"))
+    .toHaveText(["3%", "1.4%", "$2.05", "0%", "60%", "50%", "0.1300"]);
+  await expect(paired.getByRole("row", { name: /flat/ }).getByRole("cell"))
+    .toHaveText(["8%", "4%", "$5.00", "-1%", "0%", "0%", "0.2400"]);
+  await page.getByLabel("Signal quarter").selectOption("2026-12-18");
+  await page.getByLabel("Score period").selectOption("one");
+  await expect(flat).toContainText(/0 matched probabilities/i);
+  await expect(paired.getByRole("row", { name: /tree/ }).getByRole("cell")).toHaveText(Array(7).fill("—"));
+  await expect(row.getByRole("cell").nth(3)).toHaveText("—");
+  await expect(row.getByRole("cell").nth(4)).toHaveText("—");
+});
+
 test("hypotheses follow the model and score period, including unscored quarters", async ({ page }) => {
   await preview(page);
   await confirm(page);
@@ -358,6 +388,49 @@ test("an uncertain save retries the same submission and a failed replay removes 
   await expect(prices).toHaveCount(0);
 });
 
+test("a lost accepted review survives conflicts and missing receipts with its original submission", async ({ page }) => {
+  await preview(page);
+  await confirm(page);
+  await button(page, "Preview review").click();
+  const bodies: { submission_id: string }[] = [];
+  await page.route(endpoint, async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    bodies.push(route.request().postDataJSON());
+    if (bodies.length === 1) {
+      expect((await route.fetch()).status()).toBe(201);
+      return route.abort();
+    }
+    if (bodies.length === 2) return route.fulfill({ status: 409 });
+    if (bodies.length === 3) return route.fulfill({ status: 404 });
+    return route.continue();
+  });
+  await button(page, "Confirm review").click();
+  const retry = button(page, "Retry confirmation");
+  await expect(retry).toBeEnabled();
+  const id = bodies[0].submission_id;
+  for (const count of [2, 3]) {
+    await retry.click();
+    await expect(page.getByRole("main").getByRole("alert")).toContainText(/not confirmed/i);
+    await expect(page.getByRole("region", { name: "Review preview" })).toContainText(id);
+    await expect(page.getByRole("table", { name: "Quarterly prices" })).toHaveCount(0);
+    expect(bodies).toHaveLength(count);
+  }
+  await retry.click();
+  await expect(page).toHaveURL(`${desk}&record=${id}`);
+  await expect(page.getByRole("region", { name: "Evidence review" })).toBeVisible();
+  expect(bodies).toEqual(Array(4).fill(bodies[0]));
+});
+
+test("a rejected initial confirmation requires a fresh preview", async ({ page }) => {
+  await preview(page);
+  await page.route(endpoint, route => route.request().method() === "POST"
+    ? route.fulfill({ status: 409 }) : route.continue());
+  await button(page, "Confirm run").click();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText(/rejected.*preview/i);
+  await expect(button(page, "Retry confirmation")).toHaveCount(0);
+  await expect(button(page, "Preview run")).toBeEnabled();
+});
+
 test("a review blocked by changed evidence cannot leave the parent prices on screen", async ({ page }) => {
   await preview(page);
   await confirm(page);
@@ -405,4 +478,40 @@ test("a saved holdout identifies its evidence and price basis", async ({ page })
     await expect(report.getByText(/Miss = predicted minus actual/)).toContainText(units);
     await page.unroute(`${endpoint}/${record.id}`);
   }
+});
+
+test("a completed correction links to the original record", async ({ page }) => {
+  const record = await savedRun(page);
+  const parent = "00000000-0000-4000-8000-000000000021";
+  await page.route(`${endpoint}/${record.id}`, route => route.fulfill({ json: {
+    ...record, action: "correct", request: { ...record.request, action: "correct", parent_id: parent },
+  } }));
+  await page.reload();
+  const report = page.getByRole("region", { name: "Saved record" });
+  await expect(report).toContainText(/correction/i);
+  await expect(report.getByRole("link", { name: /parent/i })).toHaveAttribute("href", `${desk}&record=${parent}`);
+});
+
+test("a long source record is named and scrollable by keyboard", async ({ page }) => {
+  const record = await savedRun(page);
+  const row = record.result.cases.find(r => r.symbol === "EXAMPLE-01" && r.cut === "2026-06-18")!;
+  row.evidence = [{ id: "close", label: "Actual close", source: "demo", value: Array(80).fill("price") }];
+  await page.route(`${endpoint}/${record.id}`, route => route.fulfill({ json: record }));
+  await page.reload();
+  await page.getByLabel("Signal quarter").selectOption(row.cut);
+  await page.getByText("Source evidence", { exact: true }).press("Enter");
+  await page.getByText("Source record", { exact: true }).press("Enter");
+  await page.keyboard.press("Tab");
+  const source = page.getByRole("region", { name: /source record.*actual close/i });
+  await expect(source).toBeFocused();
+  await page.keyboard.press("PageDown");
+  await expect.poll(() => source.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+});
+
+test("forecast history separates a completed receipt from a failed review", async ({ page }) => {
+  const review = { id: "00000000-0000-4000-8000-000000000021", action: "review", dataset_id: "example",
+    created_at: "2026-12-19T12:00:00Z", status: "completed", review_status: "failed" };
+  await page.route(endpoint, route => route.fulfill({ json: { datasets: [], progress: [], records: [review] } }));
+  await page.goto(desk);
+  await expect(page.getByRole("region", { name: "Forecast history" })).toContainText(/completed.*review: failed/i);
 });

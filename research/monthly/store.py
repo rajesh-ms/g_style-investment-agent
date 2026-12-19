@@ -4,9 +4,9 @@ import re
 from hashlib import file_digest, sha256
 from uuid import uuid4
 
-from ..forecast.archive import decode
+from ..forecast.archive import decode, publish
 from ..forecast.ledger import Ledger
-from ..journal import IntegrityError, canonical, utc
+from ..journal import IntegrityError, SubmissionConflict, canonical, utc
 from ..market_review import instant
 from ..studies import fingerprint
 
@@ -39,22 +39,12 @@ class Desk:
             request["simulated"] = self.simulated
         self.ledger.begin(stamp, request)
         try:
-            self._save(key, raw)
+            publish(self.root / f"{key}.json", raw)
         except Exception:
             self.ledger.finish(stamp, {}, "failed")
             raise
         self.ledger.finish(stamp, {})
         return key
-
-    def _save(self, key, raw):
-        self.root.mkdir(parents=True, exist_ok=True)
-        path = self.root / f"{key}.json"
-        try:
-            with path.open("xb") as stream:
-                stream.write(raw)
-        except FileExistsError:
-            if path.is_symlink() or path.read_bytes() != raw:
-                raise IntegrityError from None
 
     def data(self, key):
         if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key):
@@ -127,9 +117,9 @@ class Desk:
             if prior["rules"] != request["rules"]:
                 raise ValueError("Cannot carry a paper account under changed rules.")
             request.update(parent_id=previous, parent_digest=prior["digest"])
-        approved = self.read(candidate) if candidate else None
-        if approved:
-            request.update(candidate=candidate, candidate_digest=approved["digest"])
+        evaluation = self.read(candidate) if candidate else None
+        if evaluation:
+            request.update(candidate=candidate, candidate_digest=evaluation["digest"])
 
         def check(entries, now):
             paper.check_window(dates, now)
@@ -150,7 +140,7 @@ class Desk:
 
         def freeze():
             captures = self.ledger.records().values() if prior else ()
-            return paper.freeze(data, dates, size, top, prior, approved, captures=captures)
+            return paper.freeze(data, dates, size, top, prior, evaluation, captures=captures)
 
         return self._run(request, check, freeze,
                          lambda entries, now: paper.check_window(dates, now))
@@ -170,12 +160,16 @@ class Desk:
         if registration["mode"] == "forward" and self.simulated:
             raise ValueError("A simulated clock cannot resolve a forward study.")
         request = dict(action="monthly:correct" if correction else "monthly:settle",
-                       dataset_id=dataset_id, mode=registration["mode"],
+                       dataset_id=dataset_id, mode=registration["mode"], origin=registration["origin"],
                        parent_id=parent_id, parent_digest=parent["digest"])
         # Use original settlements in this chain, never an unrelated series or a later correction.
         entries = self.ledger.records(detail=lambda e: e["action"] == "monthly:settle")
         settled = {e["request"]["parent_id"]: e for e in entries.values()
                    if e["action"] == "monthly:settle" and e["status"] == "completed"}
+        successor = next((e["id"] for e in entries.values() if e["action"] == "monthly:register"
+                          and e["request"].get("parent_id") == registration["id"]
+                          and e["status"] == "completed"), None)
+        neighbors = {registration["parent_id"], successor} - {None}
         previous = registration["parent_id"]
         history = {}
         while previous:
@@ -184,20 +178,32 @@ class Desk:
                 history[prior["cut"]] = settled[previous]
             previous = prior.get("parent_id")
         request["settlements"] = {e["id"]: e["digest"] for e in history.values()}
+        if successor in settled:
+            following = settled[successor]
+            request["settlements"][following["id"]] = following["digest"]
 
         def check(entries, now):
             if any(e["action"] == request["action"] and e["request"].get("parent_id") == parent_id
                    and e["status"] in {"running", "completed"} for e in entries.values()):
                 raise ValueError("Paper group already submitted.")
+            if any(e["action"] == "monthly:settle" and e["request"]["parent_id"] in neighbors
+                   and e["status"] in {"running", "completed"} and e["id"] not in request["settlements"]
+                   for e in entries.values()):
+                raise SubmissionConflict("Adjacent settlement changed. Retry after it completes.")
 
         def resolve():
-            successor = next((e for e in self.history() if e["action"] == "register"
-                              and e["parent_id"] == registration["id"] and e["status"] == "completed"), None)
             result = paper.settle(self.data(dataset_id), registration, self.ledger.clock(),
-                                  self.read(successor["id"]) if successor else None,
+                                  self.read(successor) if successor else None,
                                   captures=entries.values(), correction=correction, history=history)
-            if correction and all(result[k] == parent["result"][k] for k in ("months", "accounts")):
-                raise ValueError("A correction must change the observation.")
+            for neighbor in neighbors & settled.keys():
+                for day, digest in settled[neighbor]["result"]["auctions"].items():
+                    if day in result["auctions"] and result["auctions"][day] != digest:
+                        raise ValueError("Adjacent settlements disagree on the shared auction.")
+            if correction:
+                if result["execution_digest"] != parent["result"].get("execution_digest"):
+                    raise ValueError("A correction cannot change settled execution.")
+                if result["months"] == parent["result"]["months"]:
+                    raise ValueError("A correction must change the observation.")
             return result
 
         return self._run(request, check, resolve)
@@ -232,6 +238,13 @@ class Desk:
             self._verify_sources(entry)
         return self._header(entry) | dict(digest=entry["digest"], result=entry.get("result", {}),
                                           rules=req.get("rules"))
+
+    def interrupt(self, identity):
+        with self.ledger.writer(identity):
+            if self.read(identity)["status"] != "running":
+                raise SubmissionConflict("Only a stopped, unfinished monthly job can be interrupted.")
+            self.ledger.finish(identity, {"reason": "Monthly trial interrupted."}, "interrupted")
+        return self.read(identity)
 
     def _verify_archive(self, key):
         path = self.root / f"{key}.json"
@@ -281,5 +294,6 @@ class Desk:
     def _header(entry):
         return dict(id=entry["id"], action=entry["action"].split(":")[1],
                     status=entry["status"], mode=entry["request"]["mode"],
+                    origin=entry["request"].get("origin"),
                     created_at=entry["created_at"], parent_id=entry["request"].get("parent_id"),
                     dataset_id=entry["dataset_id"])

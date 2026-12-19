@@ -86,21 +86,27 @@ def validate(data: dict):
         raise ValueError("Incomplete forecast dataset.") from exc
 
 
+def publish(target: Path, raw: bytes) -> None:
+    """Expose only complete bytes and never replace a competing writer's evidence."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        with NamedTemporaryFile(dir=target.parent, delete_on_close=False) as staging:
+            staging.write(raw)
+            staging.close()
+            try:
+                target.hardlink_to(staging.name)
+                return
+            except FileExistsError:
+                pass
+    if target.is_symlink() or target.read_bytes() != raw:
+        raise IntegrityError
+
+
 def save(root: Path, data: dict) -> str:
     validate(data)
     raw = canonical(data).encode()
     identity = sha256(raw).hexdigest()
-    root.mkdir(parents=True, exist_ok=True)
-    target = root / f"{identity}.json"
-    if not target.exists():
-        with NamedTemporaryFile(dir=root, delete=False) as staging:
-            staging.write(raw)
-        try:
-            target.hardlink_to(staging.name)
-        except FileExistsError:
-            pass
-        finally:
-            Path(staging.name).unlink()
+    publish(root / f"{identity}.json", raw)
     del raw
     load(root, identity)
     return identity

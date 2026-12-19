@@ -5,7 +5,7 @@ import {
   type Catalog, type Draft, type Preview, type Progress, type RunDraft, type Saved,
 } from "./ForecastData";
 
-type Confirmation = { draft: Draft; preview: Preview; id: string; retry?: boolean };
+type Confirmation = { draft: Draft; preview: Preview; id: string; dataset?: string; retry?: boolean };
 const invalid = "Could not verify this record. Check the link and local evidence, then reopen it.";
 
 export function useForecastJournal() {
@@ -82,7 +82,8 @@ export function useForecastJournal() {
     try {
       const result = await request<Preview>(`${endpoint}/preview`, draft);
       if (!result.preview_digest || !Array.isArray(result.cutoffs) || result.outbound === undefined) throw Error();
-      if (active.current) setConfirmation({ draft, preview: result, id: crypto.randomUUID() });
+      if (active.current) setConfirmation({ draft, preview: result, id: crypto.randomUUID(),
+        dataset: draft.action === "run" ? draft.dataset_id : current?.dataset_id });
     } catch (failure) {
       if (!active.current) return;
       if (failure instanceof Response && [404, 409].includes(failure.status)) setCurrent(undefined);
@@ -94,32 +95,34 @@ export function useForecastJournal() {
 
   async function confirm() {
     if (!confirmation || busy) return;
-    const { draft, id, preview } = confirmation;
+    const { draft, id, preview, dataset } = confirmation;
     setBusy(draft.action === "run" ? "Running forecasts…" : "Saving review…");
     setError("");
     try {
       const saved = verify(await request<Saved>(endpoint, {
         ...draft, submission_id: id, preview_digest: preview.preview_digest,
       }), id, draft);
-      if (saved.action !== draft.action || (current && saved.dataset_id !== current.dataset_id)) {
-        throw new Unverified();
-      }
+      if (saved.action !== draft.action || saved.dataset_id !== dataset) throw new Unverified();
       if (!active.current) return;
       discard();
       setCurrent(saved);
       history.replaceState(null, "", link(saved.id));
-      setCatalog(list => list && { ...list, records: [saved, ...list.records.filter(r => r.id !== saved.id)] });
+      const item = completed(saved) && saved.action === "review" ? { ...saved, review_status: saved.result.status } : saved;
+      setCatalog(list => list && { ...list, records: [item, ...list.records.filter(r => r.id !== saved.id)] });
     } catch (failure) {
       if (!active.current) return;
       if (failure instanceof Unverified) {
         discard();
         setCurrent(undefined);
         setError(invalid);
-      } else if (failure instanceof Response && failure.status < 500) {
+      } else if (failure instanceof Response && failure.status < 500 &&
+          !(confirmation.retry && [404, 409].includes(failure.status))) {
         discard();
         if ([404, 409].includes(failure.status)) setCurrent(undefined);
         setError("Confirmation rejected. Reopen the evidence and preview the selection again.");
       } else {
+        setCurrent(undefined);
+        setProgress(undefined);
         setConfirmation({ ...confirmation, retry: true });
         setError("Save not confirmed. Retry without changes to check the same submission.");
       }

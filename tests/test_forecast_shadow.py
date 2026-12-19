@@ -155,6 +155,9 @@ def test_timely_partial_intake_is_graded_together_after_deadline(tmp_path):
     final=submit(dict(action="resolve",parent_id=saved["id"],observations=[]))
     score=final["result"]["summary"]["models"]["combined"]
     assert score["scored"]==1 and score["expired"]==7
+    cases = lab.read(final["id"], report_only=True)["result"]["cases"]
+    assert [(c["symbol"], e["source"], e["value"]) for c in cases for e in c["evidence"]
+            if e["label"] == "Actual close"] == [("EXAMPLE-01", "practice", 50)]
     assert lab.read(final["id"])==final
 
 

@@ -94,6 +94,9 @@ def _validate(row, listing):
             continue
         if not _number(row.get(field), field != "volume"):
             raise ValueError(f"Invalid {field}")
+    if (row.get("volume") is not None and row.get("auction_volume") is not None
+            and row["auction_volume"] > row["volume"]):
+        raise ValueError("Opening auction volume exceeds total session volume")
 
 
 def _exclude(links, anchor):
@@ -247,6 +250,7 @@ class Market:
         dates = [anchor, *sessions(start, d)]
         boundary = len(dates) - len(sessions(_month(d, 0), d)) - 1
         index = [self._visible(self._bars.get(s, {}).get("INDEX"), cutoff) for s in (anchor, cut)]
+        result["index_close"] = index[1]["close"] if _priced(index[1]) else None
         regime = None
         if all(map(_priced, index)):
             regime = "positive" if index[1]["close"] > index[0]["close"] else "nonpositive"

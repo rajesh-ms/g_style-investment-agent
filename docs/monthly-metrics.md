@@ -34,7 +34,10 @@ and fraction strictly above zero.
   Volatility is sample monthly deviation times √12. Zero-rate Sharpe is
   12 times the monthly mean divided by annual volatility; zero volatility
   makes Sharpe undefined. Beta uses paired monthly covariance divided by
-  index variance, requiring a complete, varying index series.
+  index variance, requiring a complete, varying index series. Match the
+  account's marks: start at the first opening, then use the previous
+  month-end close. End at the last close or the final liquidation open.
+  Ranking diagnostics retain their separate open-to-open horizon.
 - Historical contests start at $100,000. For a continuing paper month, pass
   the account's registered equity before the first session as `starting_equity`.
   It sets the initial peak and the first calendar year's return basis. A fall
@@ -49,7 +52,9 @@ and fraction strictly above zero.
   assign terminal liquidation to its actual session. Missing or unordered
   daily marks withhold these path statistics. Execution checks exchange
   session coverage and reconciliation; a sparse path alone cannot prove it.
-- `sector_concentration` is the largest reported period-end sector weight.
+- `sector_concentration` is the largest sector weight across the last
+  closes of the periods. The final period uses the close before liquidation,
+  even when the next open leaves the account entirely in cash.
   `contributor_concentration` is the largest absolute cumulative security
   P&L divided by the sum of absolute cumulative P&Ls. No attribution or a
   zero denominator gives null. Orders, turnover, cash, costs, gross returns

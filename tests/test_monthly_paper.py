@@ -24,6 +24,7 @@ def test_paper_registration_is_timestamped_and_contains_only_preauction_intent(r
     now, desk, data, key = rehearsal
     saved = desk.register(key, "2022-01-31", size=4, top=2)
     assert saved["mode"] == "simulated"
+    assert saved["origin"] == desk.history()[0]["origin"] == "fictional"
     assert saved["created_at"] == "2022-01-31T23:00:00Z"
     result = saved["result"]
     assert result["decision"]["verdict"] == "pending"
@@ -125,6 +126,57 @@ def test_settlement_cannot_replace_the_execution_already_carried_into_next_month
     changed = desk.ingest(through(data, "2022-03-01"))
     with pytest.raises(ValueError, match="carried"):
         desk.settle(first["id"], changed)
+
+
+def test_correction_cannot_reprice_a_completed_fill_without_a_successor(rehearsal):
+    now, desk, data, key = rehearsal
+    first = desk.register(key, "2022-01-31", size=4, top=2)
+    now[0] = datetime.fromisoformat("2022-03-01T23:00:00Z")
+    finish = through(data, "2022-03-01")
+    original = desk.settle(first["id"], desk.ingest(finish))
+    bar = next(b for b in finish["bars"] if b["session"] == "2022-02-01" and b["id"] == "DEMO-0001")
+    bar["open"] = 999
+    del bar["digest"]
+    bar["digest"] = fingerprint(bar)
+    with pytest.raises(ValueError, match="execution"):
+        desk.settle(original["id"], desk.ingest(finish), correction=True)
+    assert desk.read(original["id"]) == original
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_adjacent_settlements_must_agree_on_the_shared_opening_auction(rehearsal, reverse):
+    now, desk, data, key = rehearsal
+    first = desk.register(key, "2022-01-31", size=4, top=2)
+    now[0] = datetime.fromisoformat("2022-02-28T23:00:00Z")
+    second = desk.register(desk.ingest(through(data, "2022-02-28")), "2022-02-28",
+                           previous=first["id"], size=4, top=2)
+    now[0] = datetime.fromisoformat("2022-04-01T22:00:00Z")
+    earlier = first["id"], desk.ingest(through(data, "2022-03-01"))
+    bar = next(b for b in data["bars"] if b["session"] == "2022-03-01" and b["id"] == "DEMO-0001")
+    bar["open"] = 999
+    del bar["digest"]
+    bar["digest"] = fingerprint(bar)
+    later = second["id"], desk.ingest(through(data, "2022-04-01"))
+    accepted, conflict = (later, earlier) if reverse else (earlier, later)
+    desk.settle(*accepted)
+    with pytest.raises(ValueError, match="shared auction"):
+        desk.settle(*conflict)
+
+
+def test_adjacent_month_cannot_settle_while_its_neighbor_is_running(rehearsal):
+    from research.journal import SubmissionConflict
+
+    now, desk, data, key = rehearsal
+    first = desk.register(key, "2022-01-31", size=4, top=2)
+    now[0] = datetime.fromisoformat("2022-02-28T23:00:00Z")
+    second = desk.register(desk.ingest(through(data, "2022-02-28")), "2022-02-28",
+                           previous=first["id"], size=4, top=2)
+    now[0] = datetime.fromisoformat("2022-04-01T22:00:00Z")
+    final = desk.ingest(through(data, "2022-04-01"))
+    desk.ledger.begin("busy", dict(action="monthly:settle", mode="simulated", dataset_id=final,
+                                   parent_id=first["id"]))
+    with pytest.raises(SubmissionConflict, match="Adjacent"):
+        desk.settle(second["id"], final)
 
 
 def test_second_paper_month_preserves_the_entire_risk_path_and_ancestor_sources(rehearsal):
@@ -248,6 +300,7 @@ def test_late_revision_of_a_captured_exit_only_changes_a_linked_correction(rehea
     market["bars"].append(dict(revision, digest=fingerprint(revision)))
     key = desk.ingest(market)
     saved = desk.settle(first["id"], key)
+    assert saved["origin"] == desk.history()[0]["origin"] == "as_of"
     corrected = desk.settle(saved["id"], key, correction=True)
     entry = next(b["open"] for b in market["bars"] if b["session"] == "2022-02-01" and b["id"] == old["id"])
     for record, price in [(saved, old["open"]), (corrected, 60)]:
@@ -273,11 +326,12 @@ def test_daily_archive_required_for_new_and_saved_paper_results(rehearsal):
 
 
 @pytest.mark.parametrize("action", ["register", "settle"])
-def test_prior_execution_rules_are_read_only(rehearsal, monkeypatch, action):
+@pytest.mark.parametrize("version", [1, 2])
+def test_prior_execution_rules_are_read_only(rehearsal, monkeypatch, action, version):
     from research.monthly import study
 
     now, desk, data, key = rehearsal
-    old_rules = dict(study.rules(), version=1)
+    old_rules = dict(study.rules(), version=version)
     with monkeypatch.context() as legacy:
         legacy.setattr(study, "rules", lambda: old_rules)
         first = desk.register(key, "2022-01-31", size=4, top=2)

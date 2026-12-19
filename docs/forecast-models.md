@@ -21,6 +21,37 @@ also requires `end < cut` and any supplied UTC `available_at` strictly before
 Each cut gets its own training window. No test row determines feature
 selection, transforms, weights, tree splits or calibration.
 
+The experiment scores each target once. Its inclusive UTC `through` day
+limits both target sessions and known outcome availability. Without it,
+coverage extends to the latest signal, target supplied or outcome intake.
+An absent target beyond coverage is pending; one already due is missing.
+A reconstruction with unknown outcome timing uses the target session, not
+the date someone imported the archive.
+
+For reviewed `as_of` closes, follow the supplied outcome's `supersedes`
+chain. Scoring uses the last revision in coverage (`outcome_source` names
+the receipt if it differs from the supplied one). Its later revisions'
+notes do not carry back. Each fit and its calibration use only the last
+revision whose entire chain was retrieved strictly before that cut's
+22:00 UTC deadline. A null revision withdraws the close. Holdouts freeze
+that boundary at the first selected cut.
+
+## Window counts
+
+The existing `windows` fields `training`, `latest` and `calibration` describe
+settled history **before** model filters. In new runs, `windows[i].models[id]`
+reports `training` (rows fitted), `earliest` and `latest` (their target
+dates, null for no fit), and `calibration` (usable ratios for that model's
+points, counted once per window, even below the probability threshold).
+No point means zero calibration cases.
+
+Controls can fit on fallback closes. Challengers require scheduled endpoints;
+AR also requires complete lags. `corrected` fits its scale on eligible prior
+strict combined ratios and calibrates on its own residuals. `flat` and
+`blend` fit no parameters directly. Failed or unavailable fits contribute
+no training rows. Older receipts without `models` replay with the original
+outcome joins and window fields; no sample counts are inferred for them.
+
 ## Points
 
 All fitted returns use training labels clipped to ±0.65. Point returns are

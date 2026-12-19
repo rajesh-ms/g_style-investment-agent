@@ -128,6 +128,24 @@ def test_only_a_confirmed_retrospective_identity_break_may_override_signal_eligi
         archive.validate(data)
 
 
+@pytest.mark.parametrize("change", ["2024-01-16", "2024-03-28", "2024-03-31"])
+def test_declared_break_requires_abstention_even_without_signal_override(change):
+    data = reconstruction()
+    row = data["rows"][0]
+    key = dict(symbol="DEMO", cut="2023-12-18", end="2024-03-28")
+    row.update(key, available_at="2023-12-18T21:01:00Z")
+    data["outcomes"] = [dict(key, actual=60, available_at=None)]
+    data["identity_breaks"] = {"DEMO": [row["cut"], "2024-04-01"]}
+    archive.validate(data)
+    data["identity_breaks"]["DEMO"].append(change)
+    with pytest.raises(ValueError):
+        archive.validate(data)
+    row["reason"] = "Security identity break"
+    archive.validate(data)
+    row.update(reason="Missing close", price=None)
+    archive.validate(data)
+
+
 @pytest.mark.parametrize("mode", ["as_of", "reconstruction", "fictional"])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_one_row_per_instrument_and_signal_date(mode, explicit):

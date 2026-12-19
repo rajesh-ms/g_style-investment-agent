@@ -72,6 +72,17 @@ def test_full_quarters_and_only_forecast_direction_determine_positions(tmp_path)
     assert payload["fee"] == 1 and payload["slippage_bps"] == 5
 
 
+def test_reused_symbol_cannot_join_two_instruments_in_one_account(tmp_path):
+    from research.forecast import strategies
+
+    record, data, symbols = panel(tmp_path)
+    for row in data["rows"]:
+        if row["symbol"] == symbols[0]:
+            row["instrument"] = "OLD" if row["cut"] < "2026-03-18" else "NEW"
+    with pytest.raises(ValueError, match="identity"):
+        strategies.inputs(record, data, tmp_path, symbols, "INDEX")
+
+
 @pytest.mark.parametrize("fault", ["missing", "gap", "fallback", "changed", "wrong close", "wrong basis",
                                    "duplicate", "unavailable", "holdout", "empty"])
 def test_incomplete_or_unverified_panel_is_not_a_comparison(tmp_path, fault):

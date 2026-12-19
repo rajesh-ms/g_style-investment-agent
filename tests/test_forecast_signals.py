@@ -217,6 +217,24 @@ def test_cash_flow_needs_comparable_filings(mode, filing, basis, expected):
         assert next(s for s in new["sources"] if s["id"] == "new")["available_at"] == filing
 
 
+@pytest.mark.parametrize("stock_closes", [0, 1])
+def test_benchmark_replays_without_a_stock_return(tmp_path, stock_closes):
+    from research.forecast import archive
+
+    days = list(sessions(date(2026, 11, 1), date(2026, 12, 18)))[-22:]
+    window = dict(period=days[-1], at="2026-12-18T21:05:00Z", basis="adjusted")
+    records = [obs("b", "benchmark", [100]*21 + [104], unit="index",
+                   instrument="benchmark", sessions=days, **window)]
+    if stock_closes:
+        records.append(obs("p", "prices", [55], unit="USD", split="A", sessions=days[-1:], **window))
+    snapshot = enrich(dataset() | {"mode": "reconstruction"}, records)
+    row = snapshot["rows"][0]
+    assert row["features"]["tech_benchmark"] == pytest.approx(.04)
+    assert row["evidence"][0]["inputs"] == ["b"]
+    assert "lag1" not in row["features"] and "tech_relative" not in row["features"]
+    assert archive.load(tmp_path, archive.save(tmp_path, snapshot)) == snapshot
+
+
 @pytest.mark.parametrize(("change", "reason"), [
     ("valid", None), ("other", "sector"), ("split", "split"), ("gap", "sessions"),
     ("late", "missing"), ("stale", "stale"), ("wrong-close", "price"),

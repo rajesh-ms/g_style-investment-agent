@@ -8,7 +8,7 @@ from .universe import Market, window
 
 
 def rules():
-    return dict(version=2, models=ranking.settings(), cash=100000, fee=1, slippage_bps=5,
+    return dict(version=3, models=ranking.settings(), cash=100000, fee=1, slippage_bps=5,
                 participation=.001, limit=1.01, shuffles=[11, 29, 47], blocks=[3, 6, 12],
                 resamples=10000, min_gain=.0005, extra_drawdown=.05, recovery_bounds=[0., 1.])
 
@@ -67,9 +67,20 @@ def _decisions(market, policy, start, stops, names, *, shuffle=None):
     return selected
 
 
-def period(state, month, name, bars, outcome, top, *, liquidate=False, **terms):
+def _account_index(month, bars, first, liquidate):
+    def level(session, field):
+        bar = bars[session].get("INDEX")
+        return bar[field] if bar and not bar.get("halted") else None
+
+    start = level(month["first"], "open") if first else month["index_close"]
+    end = level(month["end"], "open") if liquidate else level(month["days"][-2], "close")
+    return end / start - 1 if start and end else None
+
+
+def period(state, month, name, bars, outcome, top, *, first, liquidate=False, **terms):
     row = execution.execute(state, month, month["targets"][name], bars, liquidate=liquidate, **terms)
-    row.update(cut=month["cut"], index_return=outcome["index_return"], regime=month["regime"])
+    row.update(cut=month["cut"], index_return=_account_index(month, bars, first, liquidate),
+               regime=month["regime"])
     if name in month["rankings"]:
         row["quality"] = metrics.quality(month["rankings"][name], month["members"], outcome["returns"], top)
     if not outcome["complete"] or not month["complete"]:
@@ -90,7 +101,8 @@ def _accounts(market, months, top, through, names=None, **terms):
         instructions = dict(m, exit_liquidity=market.liquidity(m["days"][-2])) if final else m
         for name, periods in accounts.items():
             state = periods[-1]["state"] if periods else execution.initial()
-            periods.append(period(state, instructions, name, bars, outcome, top, liquidate=final, **terms))
+            periods.append(period(state, instructions, name, bars, outcome, top,
+                                  first=not periods, liquidate=final, **terms))
     return {n: dict(periods=ps, summary=metrics.summary(ps)) for n, ps in accounts.items()}
 
 

@@ -6,19 +6,25 @@ import styles from "./forecast.module.css";
 
 type Direction = "down" | "flat" | "up";
 const measures = { mape: "MAPE", direction: "Direction", within10: "Within 10%" };
+const scoreColumns = ["MAPE", "Median APE", "MAE (USD)", "Bias", "Direction", "Down recall", "Brier"];
+type ScoreValues = {
+  mape: Value; median_ape: Value; mae_dollars: Value; bias: Value; direction: Value; down_recall: Value; brier: Value;
+};
 type Hypothesis = { met: boolean | null } & ({ below: number } | { above: number });
-type Scores = {
+type Scores = ScoreValues & {
   attempted: number; scored: number; coverage: Value; reasons: Record<string, Record<string, number>>;
-  mape: Value; bias: Value; mae_dollars: Value; within10: Value; direction: Value;
-  observed_up: Value; predicted_up: Value; down_recall: Value; up_recall: Value; balanced_accuracy: Value;
+  within10: Value; observed_up: Value; predicted_up: Value; up_recall: Value; balanced_accuracy: Value;
   false_bull: Value; down_bias: Value; down_mape: Value;
   confusion: Record<Direction, Record<Direction, number>>;
   interval_coverage: Value; interval_width: Value; interval_n: number;
-  brier: Value; probability_n: number; probability_disagreements: number; probability_accuracy: Value;
+  probability_n: number; probability_disagreements: number; probability_accuracy: Value;
   reliability: { lower: number; upper: number; count: number; mean_probability: Value; hit_rate: Value }[];
   hypotheses?: Record<keyof typeof measures, Hypothesis>;
 };
-type Pair = { n: number; wins: number; losses: number; ties: number; mape_gain: Value };
+type Pair = {
+  n: number; wins: number; losses: number; ties: number; mape_gain: Value;
+  probability_n: Value; model: ScoreValues; control: ScoreValues;
+};
 type Match = Pair & {
   periods: Record<string, Pair>; conditions: Record<string, Pair>;
   uncertainty: { dates: number; mean_gain: Value; standard_error: Value; status: string };
@@ -30,13 +36,26 @@ export type Summary = {
   learning?: Learning;
 };
 
-function Matched({ control, match, cut }: { control: string; match: Match; cut?: string }) {
+function ScoreCells({ score: s }: { score: ScoreValues }) {
+  return <>
+    <td>{pct(s?.mape)}</td><td>{pct(s?.median_ape)}</td><td>{usd(s?.mae_dollars)}</td>
+    <td>{signed(s?.bias)}</td><td>{pct(s?.direction)}</td><td>{pct(s?.down_recall)}</td>
+    <td>{s?.brier?.toFixed(4) ?? "—"}</td>
+  </>;
+}
+
+function Matched({ model, control, match, cut }: { model: string; control: string; match: Match; cut?: string }) {
   const pair = cut ? match.periods[cut] : match;
   if (!pair) return null;
   const uncertainty = match.uncertainty;
   return <section aria-label={`Against ${control}`}>
     <p><strong>Against {control}</strong> ({pair.n} pairs): {pair.wins} wins, {pair.losses} losses,
       {" "}{pair.ties} ties. MAPE improvement: {signed(pair.mape_gain)}.</p>
+    <Table name={`Paired scores against ${control}`} columns={["Model", ...scoreColumns]}>
+      <tr><th scope="row">{model}</th><ScoreCells score={pair.model} /></tr>
+      <tr><th scope="row">{control}</th><ScoreCells score={pair.control} /></tr>
+    </Table>
+    <small>Brier scores use {pair.probability_n ?? "—"} matched probabilities.</small>
     {!cut && <>
       <Table name={`Watchlist conditions against ${control}`} columns={["Condition", "Pairs", "Wins", "Losses", "Ties", "MAPE gain"]}>
         {Object.entries(match.conditions).map(([label, row]) => <tr key={label}>
@@ -114,17 +133,16 @@ export function ForecastScores({ summary, model, cut }: { summary: Summary; mode
     </div>
     <p>All stocks, including gaps. MAPE is mean absolute percentage error. Positive bias means estimates ran high.</p>
     {single && <small>Watchlist condition: {summary.conditions[cut]}</small>}
-    <Table name="Model comparison" columns={["Model", "Scored", "Coverage", "MAPE", "Bias", "Direction", "Down recall", "Brier"]}>
+    <Table name="Model comparison" columns={["Model", "Scored", "Coverage", ...scoreColumns]}>
       {Object.entries(scores ?? {}).map(([name, s]) => <tr key={name} aria-current={name === model ? "true" : undefined}>
         <th scope="row">{name}</th><td>{s.scored}/{s.attempted}</td><td>{pct(s.coverage)}</td>
-        <td>{pct(s.mape)}</td><td>{signed(s.bias)}</td><td>{pct(s.direction)}</td>
-        <td>{pct(s.down_recall)}</td><td>{s.brier?.toFixed(4) ?? "—"}</td>
+        <ScoreCells score={s} />
       </tr>)}
     </Table>
     {selected && <Hypotheses score={selected} />}
     <h3>Matched results for {model}</h3>
     {Object.entries(summary.matched[model] ?? {}).map(([name, match]) =>
-      <Matched key={name} control={name} match={match} cut={single ? cut : undefined} />)}
+      <Matched key={name} model={model} control={name} match={match} cut={single ? cut : undefined} />)}
     {selected && <Diagnostics score={selected} />}
     <p>These results do not authorize a release. <a href="/?tool=learning">Open Learning</a></p>
   </section>;

@@ -118,13 +118,14 @@ def settle(data, registration, now, successor=None, *, captures, correction, his
     if data["mode"] == "as_of":
         sources = _check_captures(bars, captures, registration["mode"] == "simulated")
     outcome = market.outcome(month, captured=bars if data["mode"] == "as_of" else None, correction=correction)
-    if successor and successor["result"]["carried_digest"] != _execution_digest(month, bars):
+    execution_digest = _execution_digest(month, bars)
+    if successor and successor["result"]["carried_digest"] != execution_digest:
         raise ValueError("The submitted execution differs from the carried paper account.")
     accounts = {}
     for name, state in prior["states"].items():
         if execution.intent(state, month, month["targets"][name]) != prior["intents"][name]:
             raise ValueError("The registered orders changed.")
-        period = study.period(state, month, name, bars, outcome, policy["top"])
+        period = study.period(state, month, name, bars, outcome, policy["top"], first=not prior["history"])
         periods = []
         for carried in prior["history"].get(name, []):
             settled = history.get(carried["cut"])
@@ -133,7 +134,10 @@ def settle(data, registration, now, successor=None, *, captures, correction, his
         accounts[name] = dict(periods=periods, summary=metrics.summary(periods),
                               latest=metrics.summary([period], starting_equity=prior["intents"][name]["equity"]))
     complete = all(a["periods"][-1]["complete"] for a in accounts.values())
+    auctions = {day: fingerprint({key: row["digest"] for key, row in bars[day].items()})
+                for day in (month["first"], month["end"])}
     return dict(source=study.source(data), policy=policy, months=[dict(month, outcome=outcome)],
                 accounts=accounts, complete=complete, intents=prior["intents"], daily_sources=sources,
+                execution_digest=execution_digest, auctions=auctions,
                 decision=dict(verdict="observed" if complete else "incomplete",
                               reason="Paper observation only." if complete else "Unresolved group evidence."))

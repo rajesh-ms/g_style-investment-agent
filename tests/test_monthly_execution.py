@@ -84,6 +84,35 @@ def test_momentum_rotation_waits_for_partial_sale_and_retries_only_cash_once():
     assert state["shares"] == {"A": 100}
 
 
+@pytest.mark.parametrize("bar,status", [
+    (dict(auction_volume=0), "volume"),
+    (dict(halted=True), "halted"),
+    (dict(open=21), "limit"),
+    (dict(open=None), "missing"),
+    (dict(terminal="delist", recovery=0), "terminal"),
+])
+def test_failed_submission_cancels_two_but_only_terminal_cancels_deferred_fifty(bar, status):
+    state = execution.initial(42)
+    state.update(shares={"A": 100}, prices={"A": 10})
+    bars = quotes()
+    bars[FIRST]["A"]["auction_volume"] = 50
+    bars[FIRST]["B"].update(bar)
+    account = execution.execute(state, snapshot(), ["B"], bars, slippage_bps=0)
+    sale, buy, *retries = account["orders"]
+    assert (sale["id"], sale["quantity"]) == ("A", 50)
+    assert (buy["status"], buy["requested"], buy["quantity"], buy["fee"]) == (status, 52, 0, 0)
+    assert account["complete"] is (status != "missing")
+    if status == "terminal":
+        assert not retries and buy["deferred"] == 0
+        assert account["unfilled"] == 1540
+    else:
+        assert buy["deferred"] == 50
+        retry, = retries
+        assert (retry["session"], retry["id"], retry["requested"], retry["quantity"]) == (SECOND, "B", 50, 26)
+        assert account["unfilled"] == 1020
+        assert account["state"]["cash"] == 20
+
+
 @pytest.mark.parametrize("bar,quantity,status", [
     (dict(open=11), 0, "limit"),
     (dict(open=10.1), 0, "limit"),  # adverse execution would exceed the limit
@@ -105,6 +134,44 @@ def test_auction_restrictions_cancel_without_retry(bar, quantity, status):
     assert account["costs"] == pytest.approx(1 + quantity * .005 if quantity else 0)
     assert account["unfilled"] == 500 - quantity * 10
     assert account["complete"]
+
+
+@pytest.mark.parametrize("delay", [0, 1])
+def test_entry_split_can_make_a_whole_share_before_rounding_even_with_delay(delay):
+    snap, bars = snapshot(), quotes()
+    snap["members"][0]["price"] = 300
+    bars[FIRST]["A"].update(split=2, open=150, close=80)
+    bars[SECOND]["A"].update(open=70, close=70)
+    state = execution.initial(200)
+    assert execution.intent(state, snap, ["A"]) == dict(equity=200, orders=[])
+    account = execution.execute(state, snap, ["A"], bars, delay=delay, slippage_bps=0)
+    order, = account["orders"]
+    assert (order["session"], order["requested"], order["quantity"]) == (DAYS[delay], 1, 1)
+    assert (order["reference"], order["limit"], order["ideal"]) == (150, 151.5, 150)
+    assert account["state"]["cash"] == (129 if delay else 49)
+
+
+def test_dividend_adjusts_target_and_cap_before_rounding_but_not_from_the_open():
+    snap, bars = snapshot(), quotes()
+    snap["liquidity_by_id"] = {"A": 99_000}
+    bars[FIRST]["A"].update(dividend=1, open=8, close=9)
+    state = execution.initial(109)
+    account = execution.execute(state, snap, ["A"], bars, slippage_bps=0)
+    order, = account["orders"]
+    assert (order["reference"], order["requested"], order["quantity"]) == (9, 12, 11)
+    assert account["unfilled"] == 9 and account["state"]["cash"] == 20
+
+
+def test_overnight_actions_create_drift_against_adjusted_holdings():
+    state = execution.initial(5)
+    state.update(shares={"A": 10}, prices={"A": 10})
+    bars = quotes()
+    bars[FIRST]["A"].update(split=2, dividend=.5, open=4.5, close=4.5)
+    account = execution.execute(state, snapshot(), ["A"], bars, slippage_bps=0)
+    order, = account["orders"]
+    assert (order["side"], order["requested"], order["quantity"]) == ("buy", 3, 3)
+    assert account["state"]["shares"] == {"A": 23}
+    assert account["state"]["cash"] == .5
 
 
 def test_delayed_buy_adjusts_frozen_units_and_ideal_open_not_funding_from_dividend():
@@ -190,6 +257,20 @@ def test_exit_uses_only_next_open_and_discloses_unsold_exposure(volume, remainin
     assert account["gross_return"] == pytest.approx(25 / 105)
 
 
+def test_exit_split_converts_fractional_holdings_and_cap_before_rounding():
+    state = execution.initial(5)
+    state.update(shares={"A": 5}, prices={"A": 10})
+    snap, bars = snapshot(), quotes()
+    bars[LAST]["A"].update(split=.5, close=20)
+    snap["exit_liquidity"] = {"A": 50_000}
+    bars[END]["A"] = dict(split=2, open=11, auction_volume=100)
+    account = execution.execute(state, snap, ["A"], bars, liquidate=True, slippage_bps=0)
+    sale, = account["orders"]
+    assert (sale["session"], sale["reference"], sale["quantity"]) == (END, 10, 5)
+    assert account["complete"] and account["state"]["shares"] == {}
+    assert account["state"]["cash"] == 59
+
+
 @pytest.mark.parametrize("event,status", [
     ({}, "missing"), ({"halted": True}, "halted"),
     ({"terminal": "delist", "recovery": 3}, "terminal"),
@@ -197,12 +278,12 @@ def test_exit_uses_only_next_open_and_discloses_unsold_exposure(volume, remainin
 def test_unavailable_auction_never_becomes_a_fill(event, status):
     bars = quotes()
     bars[FIRST] = {"A": event} if event else {}
-    account = execution.execute(execution.initial(100), snapshot(), ["A"], bars)
+    account = execution.execute(execution.initial(105), snapshot(), ["A"], bars)
     order, = account["orders"]
     assert order["status"] == status
     assert order["quantity"] == order["fee"] == 0 and order["price"] is None
     assert account["complete"] is (status != "missing")
-    assert account["equity"] == 100
+    assert account["equity"] == 105
 
 
 def test_missing_mark_does_not_erase_a_position_or_use_a_later_price():

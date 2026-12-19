@@ -161,6 +161,16 @@ def test_corrected_uses_only_prior_combined_errors_and_needs_own_calibration():
     assert predict(train, [signal()], history[:-1])[0]["corrected"]["point"] is None
 
 
+def test_window_counts_use_only_successful_fits_and_each_models_own_residuals():
+    details = {}
+    history = settled() + [dict(settled()[0], end="2024-09-30", predictions={"combined": {"point": None}})]
+    models.forecast_window([observation(.1, lag1=1)], [signal()], history, details=details)
+    empty = dict(training=0, earliest=None, latest=None, calibration=0)
+    assert details["combined"] == dict(training=1, earliest="2025-03-31", latest="2025-03-31", calibration=20)
+    assert details["corrected"] == dict(training=20, earliest="2024-12-31", latest="2025-09-30", calibration=0)
+    assert details["ar"] == details["plus_fund"] == details["without_text"] == empty
+
+
 def test_blend_never_reweights_an_incomplete_row():
     train = [observation(.2 * x, lag1=x, lag2=0, lag3=0, lag4=0, fund_x=x)
              for x in [-1, 1] * 10]

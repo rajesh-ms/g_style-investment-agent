@@ -139,15 +139,20 @@ def signal_reason(row):
 
 
 def check_signal_reason(data, row):
-    if "signal_reason" not in row:
+    if data["mode"] != "reconstruction":
+        require("signal_reason" not in row)
         return
-    require(data["mode"] == "reconstruction" and row["reason"] == "Security identity break")
-    require(row["signal_reason"] is None or
-            (isinstance(row["signal_reason"], str) and row["signal_reason"].strip()))
-    breaks = data["identity_breaks"][row["symbol"]]
+    breaks = data.get("identity_breaks", {}).get(row["symbol"], [])
     require(isinstance(breaks, list))
     # The legacy window includes a weekend after the final trading session.
-    require(any(row["cut"] < period_day(d).isoformat() and d[:7] <= row["end"][:7] for d in breaks))
+    crosses = any(row["cut"] < period_day(d).isoformat() and d[:7] <= row["end"][:7] for d in breaks)
+    if crosses:
+        require(isinstance(row["reason"], str) and row["reason"].strip())
+    if "signal_reason" not in row:
+        return
+    require(crosses and row["reason"] == "Security identity break")
+    require(row["signal_reason"] is None or
+            (isinstance(row["signal_reason"], str) and row["signal_reason"].strip()))
 
 
 def _pilot_receipt(sources, source):

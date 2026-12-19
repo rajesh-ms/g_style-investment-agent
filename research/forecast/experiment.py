@@ -4,6 +4,8 @@ from collections import defaultdict
 from operator import itemgetter
 
 from ..journal import canonical
+from ..market_calendar import day
+from ..market_review import instant
 from . import evidence, metrics, models
 
 case_key = itemgetter("symbol", "cut")
@@ -34,7 +36,21 @@ def _join(row, prediction, observed, through):
                 available_at=observed.get("available_at") if observed else None)
 
 
-def _panel(data, cuts):
+def _vintages(outcome, sources):
+    """Follow only the reviewed outcome's own revision chain."""
+    chain = [outcome]
+    source = sources.get(outcome.get("source"))
+    seen = set()
+    while source and source.get("supersedes"):
+        if source["id"] in seen:
+            raise ValueError("Cyclic outcome revision chain.")
+        seen.add(source["id"])
+        source = sources[source["supersedes"]]
+        chain.append(dict(source=source["id"], actual=source["value"], available_at=source["retrieved_at"]))
+    return reversed(chain)
+
+
+def _panel(data, cuts, legacy):
     groups = defaultdict(list)
     for row in data["rows"]:
         groups[row["cut"]].append(row)
@@ -42,26 +58,52 @@ def _panel(data, cuts):
         raise ValueError("Select distinct, ordered signal dates in the dataset.")
     for rows in groups.values():
         rows.sort(key=itemgetter("symbol"))
-    outcomes = {case_key(o): o for o in data["outcomes"]}
-    through = data.get("through", max([max(groups)] + [o["end"] for o in data["outcomes"]]))
-    return groups, outcomes, through
+    if legacy:
+        outcomes = {case_key(o): o for o in data["outcomes"]}
+        through = data.get("through", max([max(groups)] + [o["end"] for o in data["outcomes"]]))
+        versions = {key: [(o["actual"], o["available_at"])] for key, o in outcomes.items()}
+        return groups, outcomes, through, versions
+    through = max(groups)
+    for o in data["outcomes"]:
+        through = max(through, o["end"], (o["available_at"] or "")[:10])
+    if "through" in data:
+        through = day(data["through"]).isoformat()
+    sources = {s["id"]: s for s in data["sources"]} if data.get("mode") == "as_of" else {}
+    outcomes, versions = {}, {}
+    for o in data["outcomes"]:
+        if o["end"] > through:
+            continue
+        key = case_key(o)
+        ready = None
+        for version in _vintages(o, sources):
+            if (version["available_at"] or "")[:10] > through:
+                break
+            # A successor cannot be used until every ancestor has arrived.
+            ready = (version["available_at"] if ready is None
+                     else max(ready, version["available_at"], key=instant))
+            versions.setdefault(key, []).append((version["actual"], ready))
+            outcomes[key] = version if version["actual"] is not None else None
+    return groups, outcomes, through, versions
 
 
 def _attach_references(data, outcomes, cases, include_attributions):
     archived = {case_key(r): r["prices"] for r in data.get("originals", [])}
+    supplied = {case_key(o): o for o in data["outcomes"]}
     for case in cases:
         key = case_key(case)
         if key in archived:
             case["original"] = archived[key]
         outcome = outcomes.get(key)
+        if outcome and outcome is not supplied[key]:
+            case["outcome_source"] = outcome["source"]
         if include_attributions and outcome and outcome.get("attributions"):
             case["attributions"] = outcome["attributions"]
 
 
-def verify_cases(data: dict, cuts: list[str], cases: list[dict]) -> None:
+def verify_cases(data: dict, cuts: list[str], cases: list[dict], *, legacy=False) -> None:
     """Rebuild the ordered outcome joins from the snapshot without fitting models."""
     try:
-        groups, outcomes, through = _panel(data, cuts)
+        groups, outcomes, through, _ = _panel(data, cuts, legacy)
         arms = models.manifest()["models"].keys()
         if not isinstance(cases, list) or any(c["predictions"].keys() != arms for c in cases):
             raise ValueError("Expected a complete forecast for every member.")
@@ -80,36 +122,43 @@ def verify_cases(data: dict, cuts: list[str], cases: list[dict]) -> None:
         raise ValueError("Malformed forecast case or snapshot.") from exc
 
 
-def evaluate(data: dict, cuts: list[str], *, progress=None, holdout=False, include_attributions=True) -> dict:
-    groups, outcomes, through = _panel(data, cuts)
-    past, train, results, windows = [], [], [], []
+def evaluate(data: dict, cuts: list[str], *, progress=None, holdout=False, include_attributions=True,
+             legacy=False) -> dict:
+    groups, outcomes, through, versions = _panel(data, cuts, legacy)
+    samples, results, windows = [], [], []
     for cut in sorted(groups):
         if cut > cuts[-1]:
             break
         # Never use holdout labels, even for a subsequent date in the same test.
         boundary = min(cut, cuts[0]) if holdout else cut
-        eligible, history = models.settled_window(train, past, boundary)
+        eligible, history = models.settled_window(samples, samples, boundary)
         rows = groups[cut]
         # A later identity change affects the outcome join, never what was known at the cut.
         inputs = [dict({k: r[k] for k in ("symbol", "cut", "end", "price", "features",
                                          "observed_cut") if k in r},
                        reason=evidence.signal_reason(r) if data.get("mode") == "reconstruction"
                        else r.get("reason")) for r in rows]
-        fitted, strict = models.forecast_window(eligible, inputs, history)
+        details = {} if cut in cuts and not legacy else None
+        fitted, strict = models.forecast_window(eligible, inputs, history, details=details)
         for row, prediction, candidate in zip(rows, fitted, strict, strict=True):
             outcome = outcomes.get(case_key(row))
             case = _join(row, prediction, outcome, through)
-            if case["status"] == "resolved" and (not holdout or cut < cuts[0]):
-                train.append(dict(symbol=row["symbol"], cut=cut, end=row["end"], price=row["price"],
-                                  features=row["features"], available_at=outcome["available_at"],
-                                  challenger_eligible=case["challenger_eligible"],
-                                  y=outcome["actual"]/row["price"]-1))
-                past.append(dict(case, strict_predictions=candidate))
+            if case["status"] != "abstained" and (not holdout or cut < cuts[0]):
+                replaced = None
+                for actual, available in reversed(versions.get(case_key(row), [])):
+                    if actual is not None:
+                        sample = dict(case, actual=actual, available_at=available, superseded_at=replaced,
+                                      status="resolved", features=row["features"], strict_predictions=candidate,
+                                      reason=None, y=actual / row["price"] - 1)
+                        samples.append(sample)
+                    replaced = available
             if cut in cuts:
                 results.append(case)
         if cut in cuts:
             windows.append(dict(cut=cut, training=len(eligible), calibration=len(history),
                                 latest=max((t["end"] for t in eligible), default=None)))
+            if details is not None:
+                windows[-1]["models"] = details
             if progress:
                 progress(len(windows), len(cuts))
     _attach_references(data, outcomes, results, include_attributions)

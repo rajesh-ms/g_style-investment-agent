@@ -29,7 +29,9 @@ export type ReviewDraft = {
   action: "review"; parent_id: string; symbol: string; cut: string; mode: "none" | "local" | "copilot";
 };
 export type Draft = RunDraft | ReviewDraft;
-type ReportRequest = Omit<RunDraft, "action"> & { action: "run" | "holdout" | "shadow" | "resolve" | "correct" };
+type ReportRequest = Omit<RunDraft, "action"> & (
+  { action: "run" | "holdout" | "shadow" } | { action: "resolve" | "correct"; parent_id: string }
+);
 export type Preview = {
   preview_digest: string; mode: string; cutoffs: string[]; rows: number; gaps: number;
   cost: string | null; outbound: object | null; warning: string; feature_coverage?: Record<string, number>;
@@ -51,6 +53,7 @@ export type Case = {
 };
 type RecordInfo = {
   id: string; action: ReportRequest["action"] | "review"; status: string; created_at: string; dataset_id: string;
+  review_status?: string;
 };
 export type Progress = { id: string; status: string; done: number; total: number };
 export type Catalog = { datasets: Dataset[]; records: RecordInfo[]; progress: Progress[] };

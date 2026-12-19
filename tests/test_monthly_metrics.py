@@ -154,6 +154,24 @@ def test_summary_averages_monthly_quality_and_concentrates_by_permanent_id():
     json.dumps(partial, allow_nan=False)
 
 
+def test_summary_keeps_last_close_sector_weight_when_exit_turns_account_to_cash():
+    from research.monthly import execution
+    from research.monthly.metrics import summary
+
+    close, end = "2025-01-31", "2025-02-03"
+    snapshot = dict(days=[close, end], end=end, members=[
+        dict(id="A", price=10, sector="Tools", liquidity=2_000_000)])
+    bars = {close: {"A": dict(open=10, close=11, volume=100)},
+            end: {"A": dict(open=15, volume=100)}}
+    period = execution.execute(execution.initial(105), snapshot, ["A"], bars,
+                               slippage_bps=0, liquidate=True)
+    result = summary([dict(period, cut="2024-12-31")], starting_equity=105)
+    assert period["state"]["cash"] == period["equity"] == 153
+    assert period["cash_weight"] == 1 and not period["state"]["shares"]
+    assert result["sector_concentration"] == pytest.approx(110 / 114)
+    assert period["sectors"] == pytest.approx({"Tools": 110 / 114})
+
+
 def test_missing_month_or_unsettled_account_withholds_whole_path():
     from research.monthly.metrics import summary
 

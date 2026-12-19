@@ -21,6 +21,14 @@ def _is_report(record):
     return record["action"] in _REPORTS and record["status"] in {"completed", "failed", "interrupted"}
 
 
+def _request(record, report_only):
+    spec = record["request"]
+    if report_only and record["action"] in _SETTLEMENTS:
+        return dict(action=record["action"], dataset_id=record["dataset_id"], parent_id=spec["parent_id"],
+                    cuts=sorted({c["cut"] for c in record["result"].get("cases", [])}))
+    return spec["draft"] if record["status"] == "completed" else spec.get("draft", spec)
+
+
 class Lab:
     def __init__(self, journal, *, clock=None):
         self.root = journal.path.parent / "forecast" / journal.path.stem
@@ -74,10 +82,15 @@ class Lab:
 
     def catalog(self):
         datasets = [self._listing(k) for k in ["example", *(p.stem for p in sorted(self.root.glob("*.json")))]]
-        records = [dict(id=r["id"], action=r["action"], status=r["status"],
-                        created_at=r["created_at"],dataset_id=r["dataset_id"])
-                   for r in reversed(self.ledger.records().values())
-                   if _is_report(r)]
+        entries = self.ledger.records(detail=lambda r: r["action"] == "review" and r["status"] == "completed")
+        records = []
+        for r in reversed(entries.values()):
+            if not _is_report(r):
+                continue
+            item = {k: r[k] for k in ("id", "action", "status", "created_at", "dataset_id")}
+            if status := r.get("result", {}).get("status"):
+                item["review_status"] = status
+            records.append(item)
         return dict(datasets=datasets, records=records, progress=list(self.progress.values()))
 
     def _review_input(self, draft):
@@ -158,8 +171,13 @@ class Lab:
 
     def interrupt(self, identity):
         """Operator recovery after the writer has stopped. No automatic redispatch."""
+        def guard(entries, now):
+            if entries[identity]["action"].startswith("monthly:"):
+                raise LookupError(identity)
+
         with self.ledger.writer(identity):
-            self.ledger.finish(identity,{"reason":"Interrupted. Review a new submission."},"interrupted")
+            self.ledger.finish(identity, {"reason": "Interrupted. Review a new submission."},
+                               "interrupted", check=guard)
         return self.read(identity)
 
     def _settle(self, spec, rows, now, data):
@@ -184,7 +202,7 @@ class Lab:
             shadow.intake(rows, spec["observations"], now, instruments=instruments)
             if {q["symbol"] for q in admitted} & {q["symbol"] for q in spec["observations"]}:
                 raise ValueError("Observation already admitted.")
-            return {"count":len(spec["observations"]),"cohort":cohort,"parent_digest":parent["digest"]}
+            return {"count":len(spec["observations"]),"cohort":cohort,"parent_digest":parent["digest"]}, []
         correction = spec["action"] == "correct"
         if correction:
             if not any(r["status"] == "resolved" for r in rows):
@@ -194,8 +212,9 @@ class Lab:
                                  correction=correction, instruments=instruments)
         if correction and all(a["actual"]==b["actual"] for a,b in zip(revised,parent["result"]["cases"])):
             raise ValueError("No change in closing prices.")
-        return dict(cohort=cohort,cases=revised,summary=experiment.score(revised),
-                    manifest=models.manifest(),parent_digest=parent["digest"])
+        result = dict(cohort=cohort,cases=revised,summary=experiment.score(revised),
+                      manifest=models.manifest(),parent_digest=parent["digest"])
+        return result, [*admitted, *spec["observations"]]
 
     def submit(self, draft, digest, identity, *, report_only=False):
         with self.locks[hash(identity)%len(self.locks)], self.ledger.writer(identity):
@@ -253,7 +272,7 @@ class Lab:
                     result = review.run(rows[0],spec["mode"],spec["review_digest"])
                 elif action in _SETTLEMENTS:
                     when = datetime.fromisoformat(self.ledger.read(identity)["created_at"])
-                    result = self._settle(spec, rows, when, data)
+                    result, _ = self._settle(spec, rows, when, data)
                 elif action == "reserve":
                     result = {"locked":True}
                 elif action == "reject":
@@ -283,13 +302,14 @@ class Lab:
             raise LookupError(identity)
         spec = record["request"]
         if record["status"] != "completed":
-            return {**record,"mode":"unavailable","request":spec.get("draft",spec)}
+            return {**record, "mode": "unavailable", "request": _request(record, report_only)}
         if record["action"] == "vectorbt":
             parent = self.read(spec["parent_id"])
             strategies.verify(self.root, record, parent, self.data(parent["dataset_id"]))
             return {**record, "mode": parent["mode"]}
         data = self.data(record["dataset_id"])
         result = record["result"]
+        settlements = []
         if record["dataset_id"] == "example" and spec["snapshot"] != fingerprint(data):
             raise IntegrityError
         if spec["policy"] != fingerprint(models.manifest()):
@@ -308,25 +328,29 @@ class Lab:
             parent = self.read(spec["parent_id"])
             if parent["digest"] != spec["parent_digest"]:
                 raise IntegrityError
-            received = datetime.fromisoformat(record["created_at"])
-            if self._settle(spec, parent["result"]["cases"], received, data) != result:
+            try:
+                received = datetime.fromisoformat(record["created_at"])
+                rebuilt, settlements = self._settle(spec, parent["result"]["cases"], received, data)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise IntegrityError from exc
+            if rebuilt != result:
                 raise IntegrityError
         elif record["action"] in _FORECASTS:
             try:
                 cases = result["cases"]
-                experiment.verify_cases(data, spec["cuts"], cases)
+                experiment.verify_cases(data, spec["cuts"], cases, legacy="models" not in result["windows"][0])
                 if record["action"] == "shadow":
                     _verify_registration(record, data)
-            except (KeyError, TypeError, ValueError) as exc:
+            except (KeyError, IndexError, TypeError, ValueError) as exc:
                 raise IntegrityError from exc
             if result["manifest"] != models.manifest() or metrics.summarize(cases) != result["summary"]:
                 raise IntegrityError
         if report_only and record["action"] in _FORECASTS:
-            report.annotate(result["cases"], data)
+            report.annotate(result["cases"], data, settlements)
             if record["action"] == "run" and (linked := strategies.linked_reports(self, record, data)):
                 record["strategy_reports"] = linked
-        return {**record, "request": spec["draft"], "mode": result.get("cohort", data["mode"]),
-                "evidence_mode": data["mode"], "basis": data.get("basis")}
+        return {**record, "request": _request(record, report_only), "mode": result.get("cohort", data["mode"]),
+                "evidence_mode": data["mode"], "basis": "as_traded" if report_only and settlements else data.get("basis")}
 
     def reproduce(self, identity):
         stored = self.read(identity)
@@ -335,7 +359,8 @@ class Lab:
         # Early v1 receipts ignored notes even when the source export contained them.
         annotated = any("attributions" in case for case in stored["result"]["cases"])
         fresh = experiment.evaluate(self.data(stored["dataset_id"]), stored["request"]["cuts"],
-                                    holdout=stored["action"] == "holdout", include_attributions=annotated)
+                                    holdout=stored["action"] == "holdout", include_attributions=annotated,
+                                    legacy="models" not in stored["result"]["windows"][0])
         if any(fingerprint(value) != fingerprint(stored["result"][key]) for key,value in fresh.items()):
             raise IntegrityError
         return {"id":identity,"matched":True}

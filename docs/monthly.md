@@ -34,14 +34,18 @@ python -m research.monthly --db .local/monthly-scale/journal.db demo --count 500
 
 Each run reserves the dates in its journal. Read the existing record after
 a lost response; resubmitting is not a way to refresh or unlock its dates.
+If the process has stopped but `history` still shows a running trial, use
+`python -m research.monthly interrupt <id>` in the same journal. It refuses
+active writers and quarterly records. An interrupted evaluation still
+consumes its reserved dates.
 Keep the journal together with the `monthly/<database-stem>/` directory
 beside it. Losing source bytes prevents verification. Files and observations
 are private: do not place them in tracked directories or publish screenshots
 of real studies.
 
-Monthly rules version 2 freezes each session's execution data at its
-own cutoff and uses current liquidity at liquidation. Version 1 reports
-remain readable. Do not continue, settle or evaluate an older study under
+Monthly rules version 3 applies overnight actions before sizing, preserves
+cash-deferred buys and pairs market returns with account valuation dates.
+Versions 1 and 2 remain readable. Do not continue, settle or evaluate an older study under
 the new rules. Start a separate study with fresh eligible dates.
 
 ## Bring reviewed data
@@ -129,8 +133,9 @@ Each registration and settlement export must contain the history needed
 to verify its original snapshot. To carry cash and shares forward, the
 journal must have a matching daily capture for every session through the
 decision close. The exit auction is still pending. Settlement checks that
-auction too, and compares the earlier sessions with the next registration
-if one exists. Keep every matched daily export for replay.
+auction too. Adjacent settlements must agree on the session shared by
+one month's exit and the next month's entry, whichever is settled first.
+Keep every matched daily export for replay.
 
 A late first price stays missing. A later revision of a captured price
 can change a linked correction, never the original settlement or fills.

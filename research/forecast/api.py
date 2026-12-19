@@ -38,14 +38,7 @@ def install(router: APIRouter, journal):
     @router.get("/forecast/{identity}")
     @router.post("/forecast/{identity}/replay")
     def read(identity: UUID):
-        saved = lab.read(str(identity), report_only=True)
-        if saved["action"] in ("resolve","correct"):
-            # Settlement sources stay operator-only. Expose the scored cohort
-            # as a read-only report without disclosing the submitted export.
-            saved["request"] = dict(action=saved["action"],dataset_id=saved["dataset_id"],
-                                    parent_id=saved["request"]["parent_id"],
-                                    cuts=sorted({c["cut"] for c in saved["result"].get("cases",[])}))
-        return saved
+        return lab.read(str(identity), report_only=True)
 
     def process(body, submit):
         try:

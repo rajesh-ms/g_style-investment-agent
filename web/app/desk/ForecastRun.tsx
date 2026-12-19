@@ -16,7 +16,7 @@ function Source({ entry }: { entry: Evidence }) {
     {entry.available_at && <small>Available {utc(entry.available_at)}</small>}
     <details>
       <summary>Source record</summary>
-      <pre>{JSON.stringify(entry, null, 2)}</pre>
+      <pre role="region" aria-label={`Source record: ${entry.label}`} tabIndex={0}>{JSON.stringify(entry, null, 2)}</pre>
     </details>
   </>;
 }
@@ -77,6 +77,7 @@ export function ForecastRun({ run, busy, hasPreview, discard, preview }: Props) 
   }
 
   return <>
+    {run.request.action === "correct" && <p>Linked correction · <a href={link(run.request.parent_id)}>Open parent record</a></p>}
     {run.result.cohort && run.mode !== run.result.cohort && <p>{cohort(run.result.cohort)}</p>}
     {evidenceMode === "reconstruction" &&
       <p>Fixed watchlist with survivorship risk. Historical prices may be revised and source vintages incomplete.</p>}
@@ -134,7 +135,7 @@ export function ForecastRun({ run, busy, hasPreview, discard, preview }: Props) 
       "This run has no forecast cases. Check the inputs and dates."}</p>}
     <details className={styles.division}>
       <summary>Saved model versions and parameters</summary>
-      <pre tabIndex={0}>{JSON.stringify(manifest, null, 2)}</pre>
+      <pre role="region" aria-label="Saved model versions and parameters" tabIndex={0}>{JSON.stringify(manifest, null, 2)}</pre>
     </details>
   </>;
 }

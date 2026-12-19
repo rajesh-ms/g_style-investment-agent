@@ -12,6 +12,8 @@ portfolio and its controls. All examples below are fictional.
    between current holdings and equal-dollar targets rounded down to whole shares.
    `requested` is the difference before the liquidity cap; `quantity` is the
    capped size before cash allocation. Buy limits use 101% of the known close.
+   This cutoff preview stays on file even if overnight actions change the
+   number of tradable shares.
 2. Replay `execute(state, snapshot, targets, bars, **terms)` with those frozen
    inputs and separately received `bars[session][id]`. The daily path starts
    with the first close and stops at the last close **before** `end`. Carry
@@ -34,9 +36,15 @@ cash. An incomplete period is not a new starting point for a paper record.
   omits an ID, the trade is blocked and the period is incomplete. A reported
   zero is a known zero cap. Neither case prevents a delisting payout.
   Legacy snapshots without the relevant map use the previous lookup.
-- Adjust pending units for splits and the reference and buy
-  limit for splits and dividends. A delay shifts the entry rebalance by
-  `delay` sessions without resizing at future prices.
+- At the original auction, divide the known close by the overnight split
+  factor and subtract the dividend per resulting share. Multiply holdings
+  by the split factor. Only then round down the equal-dollar target and
+  the dollar-volume cap at that reference. Trade the whole-share difference
+  within the cap. Use the same calculation with a zero target for liquidation.
+  A $200 target at a $300 close can buy one share after a 2-for-1 split.
+- A delay shifts submission by `delay` sessions. Later splits adjust pending
+  units; splits and dividends adjust the reference, buy limit and ideal open.
+  Neither a delay nor a cash retry sizes a new target from later quotes.
 - Credit actions on pre-auction holdings, split first, then cash per resulting
   share. The `actions` entries show total dividend dollars and terminal proceeds.
   No dividend goes to a new buyer at that open. Fractional split entitlements
@@ -44,7 +52,9 @@ cash. An incomplete period is not a new starting point for a paper record.
 - Reserve one fee per possible buy. Scale all buys by the same fraction of
   their combined maximum spend and round down. Only pre-trade cash is
   available. A sale must cover its own fee. Retry cash-deferred units once
-  on the following session within the period. Cancel other misses.
+  on the following session within the period. Volume, halt, limit and missing
+  quote failures cancel only the submitted portion. A terminal event also
+  cancels any deferred units for that ID.
 - Use reported auction shares as the fill ceiling. Without auction volume,
   daily volume is an upper bound and `estimated=true` flags the assumption.
   This does not establish actual auction capacity. Reject halts, exhausted
@@ -70,7 +80,9 @@ Do not subtract shortfall again.
 
 `traded` sums absolute fill dollars. `unfilled` values canceled units at
 reference prices without counting a deferral twice. Turnover divides traded
-dollars by starting equity. Cash and sector weights use ending equity.
+dollars by starting equity. `sectors` uses holdings and equity at the last
+close before `end`. `cash_weight` uses ending cash and equity, including any
+final liquidation, so these weights can describe different instants.
 `unresolved_weight` measures affected dollars relative to starting equity,
 counting each ID once. Read `issues` alongside `complete`.
 
@@ -91,3 +103,6 @@ No scenario supplies a label.
   slippage and $1 fees, only 50 A sell. The first auction funds two B from
   $42. The next buys 24 more from $500. That leaves $19, 50 A and 26 B,
   or $1,039, down exactly three fees.
+- **Zero B volume:** In the same rotation, cancel the two submitted B and
+  retry only the 50 deferred B. The $541 available buys 26 B, leaving $20
+  after the fee. No further retry is allowed.

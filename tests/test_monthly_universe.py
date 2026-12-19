@@ -107,6 +107,7 @@ def test_execution_bars_freeze_each_session_at_1800_new_york(mode):
     dict(bars=[bar(CUT), revised(bar(CUT), "2025-01-02T22:00:00Z", revision=3)]),
     dict(bars=[bar(CUT, split=0)]), dict(bars=[bar(CUT, open=False)]),
     dict(bars=[bar(CUT, auction_volume=-1)]), dict(bars=[bar(CUT, dividend=-1)]),
+    dict(bars=[bar(CUT, volume=1, auction_volume=500)]),
     dict(bars=[bar(CUT, terminal="spinoff")]), dict(bars=[bar(CUT, recovery=5)]),
     dict(bars=[bar(CUT, adjusted_close=12)]), dict(bars=[bar(CUT, halted=1)]),
     dict(bars=[bar(CUT, "INDEX", dividend=1)]), dict(bars=[bar(CUT, "INDEX", split=2)]),

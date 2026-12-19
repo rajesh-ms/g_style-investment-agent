@@ -44,7 +44,8 @@ python -m research.forecast reproduce $id
 Pass `@path/to/draft.json` as a single quoted argument instead of inline
 JSON for large drafts. Keep the exact UUID and payload for an uncertain
 retry. After a stopped writer, `interrupt <uuid>` marks the outstanding
-record interrupted. A fresh attempt needs a fresh preview and UUID.
+quarterly record interrupted. It cannot interrupt a monthly submission in
+the same journal. A fresh attempt needs a fresh preview and UUID.
 Interrupted holdouts remain consumed. Reproduction explicitly refits frozen
 inputs and compares results, excluding execution timing.
 
@@ -79,6 +80,9 @@ are operator decisions.
   `copilot`). Check all [permitted requests](forecast-review.md) first.
   Only scoped derived context may leave the machine. Never send real
   evidence without the right to do so. No numerical result can be changed.
+  In `catalog`, `status` describes the receipt. A completed review receipt
+  also gives the review outcome in `review_status`, which can be `failed`
+  even when the receipt is `completed`.
 - `reserve`: supply `dataset_id` and the sorted, contiguous terminal
   `cuts` before tuning. The model manifest and snapshot are locked with the dates.
   The previous signal's target often falls inside the holdout. A development
@@ -116,8 +120,15 @@ flags `reviewed`, `use` and `retain`. Set `sha256` to
 `research.studies.fingerprint(quote)` on the complete quote **before** adding
 `sha256`. Recompute it for a correction. This checks the submitted terms,
 including the split ratio, not the publisher's authenticity. Unbound forward
-quotes do not qualify. The browser shows the scored group, not the submitted
-intake records. There is no background scheduler or automatic registration.
+quotes do not qualify. There is no background scheduler or automatic registration.
+
+After verification, **Source evidence** shows the scored actual in starting
+share units, the session, availability and source ID from the resolution or
+earlier intake. A $55 close after a 2-for-1 split appears as $110. The report
+shows a locator only when `reviewed`, `use` and `retain` are true. Use
+display-safe IDs and locators. Corrections cite their own observations.
+Reports omit raw settlement inputs and correction notes. If a saved
+settlement fails validation, opening or replaying the report returns HTTP 409.
 
 ## Compare a saved reconstruction in VectorBT
 

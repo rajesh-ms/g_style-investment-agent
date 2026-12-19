@@ -50,7 +50,7 @@ including on early-close days.
 
 | Optional bar field | Type and assumption |
 | --- | --- |
-| `auction_volume` | Nonnegative shares or null; absent means no auction-volume evidence |
+| `auction_volume` | Nonnegative shares no greater than reported session volume, or null; absent means no auction-volume evidence |
 | `split` | Positive new/old share ratio, default 1 |
 | `dividend` | Nonnegative USD per resulting share, default 0 |
 | `halted` | Boolean, default false; an explicit halt is distinct from an absent bar |

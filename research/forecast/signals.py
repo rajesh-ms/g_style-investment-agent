@@ -211,6 +211,12 @@ class _Signals:
 
     def market(self):
         market_keys = [k for k in _FEATURES if k.startswith(("tech_", "lag"))]
+        self.missing(market_keys, "sessions")
+        try:
+            benchmark = self.book.series("benchmark", self.row.get("benchmark", "benchmark"), 0)[0]
+        except Gap as gap:
+            self.missing(["tech_benchmark", "tech_relative"], gap)
+            benchmark = None
         try:
             stock = self.book.series("prices", self.instrument, 0)[0]
             if not self.row.get("split") or self.row["split"] != stock.get("split"):
@@ -218,15 +224,9 @@ class _Signals:
             if not _positive(self.row["price"]) or stock["value"][-1] != self.row["price"]:
                 raise Gap("price")
         except Gap as gap:
-            self.missing(market_keys, gap)
-            return
-        self.missing(market_keys, "sessions")
-        try:
-            benchmark = self.book.series("benchmark", self.row.get("benchmark", "benchmark"), 0)[0]
-        except Gap as gap:
-            self.missing(["tech_benchmark", "tech_relative"], gap)
-            benchmark = None
-        features = technical(stock["value"], benchmark["value"] if benchmark else [])
+            self.missing([k for k in market_keys if k != "tech_benchmark"], gap)
+            stock = None
+        features = technical(stock["value"] if stock else [], benchmark["value"] if benchmark else [])
         for key, value in features.items():
             inputs = [stock]
             if key == "tech_benchmark":
@@ -234,6 +234,8 @@ class _Signals:
             elif key == "tech_relative":
                 inputs.append(benchmark)
             self.add(key, value, inputs, "sign" if key == "tech_reversal" else "fraction")
+        if stock is None:
+            return
         try:
             membership = self.book.series("membership", self.instrument, 365)[0]
             sector = membership["value"]

@@ -145,9 +145,11 @@ identifies the sector index and must agree with any row `sector`.
 on the same session. The caller supplies the dates and reviewed adjustment;
 this numerical function never fills gaps. `lag1` through `lag4` use
 consecutive 21-session simple returns, newest first (85 closes for all
-four). `tech_benchmark` is the benchmark's latest return. `tech_relative`
-and enrichment's `tech_sector` subtract the respective index return from
-`lag1`. `tech_drawdown` is close / highest of 64 closes − 1.
+four). `tech_benchmark` uses only the benchmark's latest 21-session return,
+even if the stock window is missing or too short. `tech_relative` and
+enrichment's `tech_sector` require both `lag1` and the respective index
+return, which they subtract from `lag1`.
+`tech_drawdown` is close / highest of 64 closes − 1.
 `tech_vol_change` subtracts prior from recent 21-session population
 standard deviations of daily log returns, scaled by √252.
 `tech_reversal` is +1 for a negative-to-positive turn, −1 for the reverse,

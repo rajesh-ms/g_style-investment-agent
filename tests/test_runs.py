@@ -120,6 +120,38 @@ def test_broken_source_field_blocks_and_preserves_verdict(tmp_path):
     assert client.get(f"/runs/{run['run_id']}").json() == run
 
 
+def test_duplicate_financial_field_blocks_instead_of_choosing_the_last_value(tmp_path):
+    source = tmp_path / "conflicting-report.json"
+    report = FIXTURE.read_text().replace(
+        '"operating_income": "25"', '"operating_income": "25", "operating_income": "30"'
+    )
+    source.write_text(report)
+    with TestClient(create_app(tmp_path / "runs.sqlite3", source)) as client:
+        result = client.post("/runs", json=QUESTION)
+        assert result.status_code == 201
+        run = result.json()
+        assert run["answer"]["status"] == "blocked"
+        assert run["answer"]["metrics"] is None and not run["answer"]["citations"]
+        source.unlink()
+        replay = client.post(f"/runs/{run['run_id']}/replay").json()
+        assert replay["answer"] == run["answer"]
+        assert replay["inputs"] == []
+
+
+def test_duplicate_fields_and_array_values_have_distinct_snapshots(tmp_path):
+    source = tmp_path / "ambiguous.json"
+    fixture = FIXTURE.read_text()
+    with TestClient(create_app(tmp_path / "runs.sqlite3", source)) as client:
+        source.write_text(fixture.replace(
+            '"operating_income": "25"', '"operating_income": "25", "operating_income": "30"'
+        ))
+        duplicate = client.post("/runs", json=QUESTION).json()
+        source.write_text(fixture.replace('"25"', '["25", "30"]'))
+        array = client.post("/runs", json=QUESTION).json()
+        assert duplicate["answer"]["status"] == array["answer"]["status"] == "blocked"
+        assert duplicate["snapshot_digest"] != array["snapshot_digest"]
+
+
 @pytest.mark.parametrize("missing_time", [None, "2026-02-01T15:00:00", "unknown"])
 def test_unprovable_availability_is_never_stored_as_eligible(tmp_path, missing_time):
     rows = json.loads(FIXTURE.read_text())

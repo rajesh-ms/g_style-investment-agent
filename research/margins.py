@@ -39,8 +39,25 @@ class Source:
         )
 
 
+def decode_source_rows(text: str) -> list[dict]:
+    """Keep an ambiguous document's field pairs for audit, never for calculation."""
+    def preserve_fields(pairs: list[tuple[str, object]]) -> dict:
+        fields = dict(pairs)
+        if len(fields) == len(pairs) and "_ambiguous_pairs" not in fields:
+            return fields
+        # Keep only unambiguous metadata available to the cutoff and sort.
+        result = {"_ambiguous_pairs": pairs}
+        for key in ("source_id", "available_at"):
+            matches = [value for name, value in pairs if name == key]
+            if len(matches) == 1:
+                result[key] = matches[0]
+        return result
+
+    return json.loads(text, object_pairs_hook=preserve_fields)
+
+
 def load_sources(path: Path) -> tuple[Source, ...]:
-    return tuple(Source.from_record(row) for row in json.loads(path.read_text("utf-8")))
+    return tuple(Source.from_record(row) for row in decode_source_rows(path.read_text("utf-8")))
 
 
 @dataclass(frozen=True)

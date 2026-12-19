@@ -10,7 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-from .margins import Source, compare
+from .margins import Source, compare, decode_source_rows
 from .verification import BLOCKED, verify
 
 
@@ -36,7 +36,7 @@ def utc(value: datetime) -> str:
 
 
 def snapshot(path: Path, decision_at: datetime) -> tuple[list[dict], bool]:
-    rows = json.loads(path.read_text("utf-8"))
+    rows = decode_source_rows(path.read_text("utf-8"))
     selected = []
     undated = False
     for row in rows:
@@ -124,7 +124,10 @@ class Journal:
             raise LookupError(run_id)
         run = dict(row)
         try:
-            rows = json.loads(run.pop("sources"))
+            stored = run.pop("sources")
+            rows = json.loads(stored)
+            if canonical(rows) != stored:
+                raise IntegrityError
             undated = bool(run.pop("undated"))
             cutoff = run["decision_at"]
             if (run["formula_version"] != VERSION

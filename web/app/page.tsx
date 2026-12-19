@@ -3,12 +3,27 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Feedback } from "./feedback";
 import { Evidence, FilingDetails } from "./evidence";
+import { FollowUp, readFollowUp, type FollowUpStudy } from "./desk/FollowUp";
 import { request, type FilingSet, type Run } from "./research";
 
 const QUESTION = "How did operating margin change?";
 const DEFAULT_TIME = "2026-02-02T00:00:00";
 
-function Answer({ run, onDraft }: { run: Run; onDraft: (dirty: boolean) => void }) {
+async function openSaved(id: string, studyId: string | null) {
+  const run = await request<Run>(`/api/runs/${encodeURIComponent(id)}`);
+  if (run.run_id !== id) throw new Error("Wrong research run");
+  const study = studyId === null ? undefined : await readFollowUp(run, studyId);
+  return { run, study };
+}
+
+type AnswerProps = {
+  run: Run;
+  study?: FollowUpStudy;
+  onDraft: (dirty: boolean) => void;
+  onFollowUpDraft: (dirty: boolean) => void;
+};
+
+function Answer({ run, study, onDraft, onFollowUpDraft }: AnswerProps) {
   const [mismatch, setMismatch] = useState(false);
   const { metrics, status, summary } = run.answer;
   const verified = status === "verified" && !mismatch;
@@ -40,6 +55,8 @@ function Answer({ run, onDraft }: { run: Run; onDraft: (dirty: boolean) => void 
       {verified && <Evidence run={run} onMismatch={() => setMismatch(true)} />}
       {run.filing && !mismatch && <FilingDetails filing={run.filing} />}
       <Feedback runId={run.run_id} onDraft={onDraft} />
+      {status === "verified" && <FollowUp run={run} initialStudy={study} blocked={mismatch}
+        onDraft={onFollowUpDraft} onMismatch={() => setMismatch(true)} />}
     </section>
   );
 }
@@ -48,9 +65,12 @@ export default function ResearchDesk() {
   const [question, setQuestion] = useState(QUESTION);
   const [cutoff, setCutoff] = useState(DEFAULT_TIME);
   const [run, setRun] = useState<Run>();
+  const [study, setStudy] = useState<FollowUpStudy>();
+  const [parentLink, setParentLink] = useState("");
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState(true);
   const [hasDraft, setHasDraft] = useState(false);
+  const [followUpDraft, setFollowUpDraft] = useState(false);
   const [catalog, setCatalog] = useState<FilingSet[]>([]);
   const [catalogError, setCatalogError] = useState(false);
   const [source, setSource] = useState<string | null>(null);
@@ -60,22 +80,39 @@ export default function ResearchDesk() {
   const unavailable = !!source && !selected;
 
   useEffect(() => {
-    const id = new URLSearchParams(location.search).get("run");
+    if (!hasDraft && !followUpDraft) return;
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasDraft, followUpDraft]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const id = params.get("run");
+    const studyId = params.get("study");
     let active = true;
     Promise.allSettled([
       request<FilingSet[]>("/api/filing-sets"),
-      id ? request<Run>(`/api/runs/${encodeURIComponent(id)}`) : undefined,
+      id ? openSaved(id, studyId) : undefined,
     ]).then(([sets, saved]) => {
       if (!active) return;
       if (sets.status === "fulfilled") setCatalog(sets.value);
       else setCatalogError(true);
       if (saved.status === "fulfilled" && saved.value) {
-        setRun(saved.value);
-        setSource(saved.value.filing?.set_id ?? "");
-        setCutoff(saved.value.decision_at.replace(/Z$/, ""));
+        const { run, study } = saved.value;
+        setRun(run);
+        setStudy(study);
+        setSource(run.filing?.set_id ?? "");
+        setCutoff(run.decision_at.replace(/Z$/, ""));
       } else if (saved.status === "rejected") {
+        if (id && studyId !== null) setParentLink(`?run=${encodeURIComponent(id)}`);
         setMessage(saved.reason.status === 409 ? "Replay could not be verified." :
-          "Could not open this run. Check the link and the local server.");
+          "Could not open this research. Check the link and the local server.");
+      } else if (studyId !== null) {
+        setMessage("This follow-up link needs its parent run.");
       } else if (sets.status === "fulfilled") {
         setSource("");
       }
@@ -86,8 +123,11 @@ export default function ResearchDesk() {
   }, []);
 
   function clearAnswer() {
-    if (hasDraft && !window.confirm("Discard your unsent feedback and leave this run?")) return false;
+    if ((hasDraft || followUpDraft) && !window.confirm("Discard unsent drafts and leave this run?")) return false;
     setHasDraft(false);
+    setFollowUpDraft(false);
+    setStudy(undefined);
+    setParentLink("");
     setRun(undefined);
     setMessage("");
     history.replaceState(null, "", location.pathname);
@@ -174,7 +214,9 @@ export default function ResearchDesk() {
             <button className="link" onClick={() => { if (clearAnswer()) setSource(""); }}>Return to sample reports</button>
           </p>}
           {message && <p role="alert">{message}</p>}
-          {run && <Answer key={run.run_id} run={run} onDraft={setHasDraft} />}
+          {parentLink && <a className="link" href={parentLink}>Parent run</a>}
+          {run && <Answer key={run.run_id} run={run} study={study}
+            onDraft={setHasDraft} onFollowUpDraft={setFollowUpDraft} />}
         </div>
         {!run && !pending && (
           <section className="guide">
@@ -186,7 +228,7 @@ export default function ResearchDesk() {
             )}
           </section>
         )}
-        <footer>{source !== null && (archived ? "Archived evidence · " : "Fictional issuer · ")}Local research only</footer>
+        <footer>{source !== null && (archived ? "Archived evidence · " : "Fictional issuer · ")}Local research journal</footer>
       </main>
     </>
   );

@@ -12,6 +12,7 @@ const config: NextConfig = {
   experimental: { agentUpgrade: false },
   async rewrites() {
     return [
+      { source: "/api/desk/:path*", destination: `${backend}/desk/:path*` },
       { source: "/api/runs/:path*", destination: `${backend}/runs/:path*` },
       { source: "/api/filing-sets", destination: `${backend}/filing-sets` },
     ];

@@ -1,0 +1,47 @@
+.followUp {
+  margin-top: 10px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.followUp small,
+.claim code {
+  display: block;
+  margin-top: 6px;
+}
+
+.followUp pre {
+  white-space: pre-wrap;
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+
+.followUp a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 600;
+}
+
+.followUp a:hover { color: var(--ink); }
+
+.result {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.result h3 { font-size: 1.125rem; }
+.result [role="status"] { color: var(--teal); }
+.claim { margin-top: 18px; }
+.claim h4 { font-size: .875rem; color: var(--subtle); }
+.claim p { margin-top: 4px; color: var(--ink); white-space: pre-wrap; }
+.claim code { color: var(--subtle); }
+.result .usage { margin-top: 18px; }
+
+@media (max-width: 700px) {
+  .followUp button { width: 100%; min-width: 0; }
+  .result button { width: auto; }
+}

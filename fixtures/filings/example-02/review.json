@@ -1,0 +1,14 @@
+{
+  "approved": true,
+  "set_id": "example-02",
+  "issuer": "EXAMPLE-02",
+  "cik": "9999999902",
+  "periods": ["2023-12-31", "2024-12-31"],
+  "accession": "9999999902-25-000001",
+  "primary_hash": "654ceff65110ef33323b0e8113f7a3fbc85226efa2e5affa1fa2b67a852e16a6",
+  "available_at": "2025-02-15T05:00:00Z",
+  "metric": "operating_margin",
+  "claim": "management_explains_change",
+  "locator": "9999999902-25-000001#margin-change",
+  "quote": "We attribute the increase in operating margin from 2023 to 2024 primarily to lower freight costs per unit."
+}

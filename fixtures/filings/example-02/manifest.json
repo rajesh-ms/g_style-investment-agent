@@ -67,7 +67,7 @@
         "primary": {
           "url": "https://www.sec.gov/Archives/edgar/data/9999999902/999999990225000001/second.htm",
           "path": "second.htm",
-          "sha256": "e0b6c7703139241a4d7ad80397bdda4df6888b4744f1ac7c6e055ab793fbb4ac",
+          "sha256": "654ceff65110ef33323b0e8113f7a3fbc85226efa2e5affa1fa2b67a852e16a6",
           "retrieved": "2026-01-02T10:01:01Z"
         },
         "instance": {
@@ -77,7 +77,7 @@
           "retrieved": "2026-01-02T10:01:02Z"
         }
       },
-      "primary_hash": "e0b6c7703139241a4d7ad80397bdda4df6888b4744f1ac7c6e055ab793fbb4ac",
+      "primary_hash": "654ceff65110ef33323b0e8113f7a3fbc85226efa2e5affa1fa2b67a852e16a6",
       "statement": {
         "table": 1, "header_row": 1, "column": 2, "scale": 1000000,
         "revenue": {"concept": "{http://fasb.org/us-gaap/2024}Revenues", "row": 2, "label": "Total revenues", "usd": "125000000"},

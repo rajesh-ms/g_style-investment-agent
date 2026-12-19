@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints, field_validator
 
+from . import desk
 from .filings import FilingArchive, InvalidSet
 from .filings.models import SET_ID
 from .journal import IntegrityError, Journal, SubmissionConflict
@@ -46,10 +47,11 @@ class Question(BaseModel):
 
 
 def create_app(db_path: Path, source_path: Path, *, archive_root: Path | None = None,
-               filing_set_id: str | None = None) -> FastAPI:
+               filing_set_id: str | None = None, reviews: Path = ROOT / "fixtures/filings") -> FastAPI:
     app = FastAPI(title="Local research")
     archive = FilingArchive(archive_root) if archive_root else None
     journal = Journal(db_path, archive)
+    desk.install(app, journal, reviews)
 
     @app.get("/filing-sets")
     def catalog():
@@ -117,4 +119,5 @@ app = create_app(
     ROOT / "fixtures/example-01.json",
     archive_root=ROOT / os.environ.get("RESEARCH_ARCHIVE", ".local/filings"),
     filing_set_id=os.environ.get("RESEARCH_FILING_SET"),
+    reviews=ROOT / os.environ.get("RESEARCH_REVIEWS", "fixtures/filings"),
 )

@@ -13,11 +13,8 @@ from uuid import uuid4
 from .filings import FilingArchive
 from .filings.evaluation import evaluate_filing
 from .filings.snapshot import FilingSnapshot, select_snapshot
-from .margins import Source, compare, decode_source_rows
+from .margins import FORMULA_VERSION, Source, compare, decode_source_rows
 from .verification import BLOCKED, verify
-
-
-VERSION = "operating-margin/v1"
 
 
 class IntegrityError(Exception):
@@ -122,7 +119,7 @@ class Journal:
         cutoff = utc(decision_at)
         run = {
             "run_id": str(uuid4()), "decision_at": cutoff,
-            "snapshot_digest": digest(cutoff, rows, undated), "formula_version": VERSION,
+            "snapshot_digest": digest(cutoff, rows, undated), "formula_version": FORMULA_VERSION,
             "answer": answer,
         }
         with self.connect() as conn:
@@ -145,14 +142,14 @@ class Journal:
                 raise IntegrityError
             undated = bool(run.pop("undated"))
             cutoff = run["decision_at"]
-            if (run["formula_version"] != VERSION
+            if (run["formula_version"] != FORMULA_VERSION
                     or run["snapshot_digest"] != digest(cutoff, rows, undated)):
                 raise IntegrityError
             if isinstance(rows, dict):
                 if self.archive is None or undated:
                     raise IntegrityError
                 selected = FilingSnapshot.model_validate_json(stored)
-                if utc(selected.decision_at) != cutoff or selected.formula_version != VERSION:
+                if utc(selected.decision_at) != cutoff or selected.formula_version != FORMULA_VERSION:
                     raise IntegrityError
                 result = evaluate_filing(self.archive, selected)
                 recalculated, inputs = asdict(result.answer), result.inputs

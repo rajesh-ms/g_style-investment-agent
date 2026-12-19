@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, Field
 
+from ..margins import FORMULA_VERSION
 from .archive import FilingArchive
 from .models import CIK, POLICY, SET_ID, Amendment, AnnualFiling, Filing, Model, Text
 
@@ -19,7 +20,7 @@ def available_at(filing: Filing) -> datetime:
 
 class FilingSnapshot(Model):
     evidence_version: Literal[EVIDENCE_VERSION] = EVIDENCE_VERSION
-    formula_version: Literal["operating-margin/v1"] = "operating-margin/v1"
+    formula_version: Literal[FORMULA_VERSION] = FORMULA_VERSION
     policy: Literal[POLICY]
     decision_at: AwareDatetime
     set_id: str = Field(pattern=SET_ID)

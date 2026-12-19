@@ -52,7 +52,7 @@ export function Evidence({ run, onMismatch }: { run: Run; onMismatch: () => void
         setReplay(saved);
       }
     } catch (error) {
-      if (error instanceof Response && error.status === 409) onMismatch();
+      if (error instanceof Response && (error.status === 404 || error.status === 409)) onMismatch();
       else setFailed(true);
     } finally {
       setPending(false);

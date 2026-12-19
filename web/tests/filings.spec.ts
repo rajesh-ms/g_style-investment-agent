@@ -69,6 +69,18 @@ test("archived filings: failures never substitute synthetic figures", async ({ p
   await expect(page.getByText("EXAMPLE-01")).toHaveCount(0);
 });
 
+test("archived filings: a missing saved run clears figures and open citations", async ({ page }) => {
+  await selectArchive(page);
+  await ask(page, "2025-05-03T05:00:00");
+  await page.getByRole("button", { name: "Inspect filings" }).click();
+  await expect(page.getByText(/governance disclosures only/)).toBeVisible();
+  await page.route("**/replay", route => route.fulfill({ status: 404 }));
+  await page.getByRole("button", { name: "Show calculation" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText(/12\.0%|percentage points|9999999902|governance disclosures/)).toHaveCount(0);
+  await expect(page.getByText("Verified", { exact: true })).toHaveCount(0);
+});
+
 test("archived filings: no selector when disabled and no automatic fallback on error", async ({ page }) => {
   await page.route("**/api/filing-sets", route => route.fulfill({ json: [] }));
   await page.goto("/");

@@ -19,7 +19,8 @@ summary, printout or access-denied notice for the original response.
 2. Compute the SHA-256 of each untouched file. Preserve source URLs, accession
    numbers, the ten-digit CIK, full fiscal dates, filing dates, acceptance
    instants with their New York offsets and actual retrieval times. The SEC URL
-   must identify the same accession and issuer. Index filenames may be shortened
+   must identify the same accession and issuer. Use the filer name and CIK as
+   printed together in each filing index. Index filenames may be shortened
    locally; use the listed filenames for the primary and instance documents.
 
    ```powershell
@@ -37,6 +38,9 @@ summary, printout or access-denied notice for the original response.
    first-cell row label, display scale (1, thousand or million), expected
    dollar amount as a decimal string and reviewed XML concept in
    `{namespace-uri}localName` form. Instance values are already in USD.
+   Each new instance must identify its own fiscal end with a single SEC DEI
+   `DocumentPeriodEndDate` in a consolidated full-year context. A matching
+   comparative in a later report cannot stand in for the original statement.
    Segment and comparative contexts are ineligible. Ambiguous or mismatched
    evidence blocks the comparison. An unsupported layout needs separate review.
 5. Record the amendment's original accession, unique explanatory-note passage
@@ -61,11 +65,19 @@ synthetic. URLs and paths are never accepted from the browser.
 To disable new runs from the set, clear `RESEARCH_FILING_SET` in the API
 terminal and restart the API. Keep the archive root unchanged. Back up the
 SQLite journal and complete archive together while the API is stopped.
-`blobs/` stores source bytes by digest; `sets/` holds reviewed manifests.
+`blobs/` stores source bytes by digest; `sets/` holds reviewed manifests and
+their `.sha256` checksums. New runs require a matching checksum. It detects
+accidental catalog edits, not deliberate replacement of both files.
 Changed inputs require a new set ID. Do not edit or delete old blobs. Replaying
 a saved URL rechecks its frozen documents, even without the original staging
 directory or active catalog entry. A missing or corrupt document produces an
 integrity error without republishing the numbers.
+
+**Upgrading an earlier archive:** Do not generate checksums by hand. Reimport
+the original reviewed folder to create the checksum if it passes the current
+checks unchanged. If the source files changed (including the updated fictional
+example), use a new set ID in a separate staging copy of the manifest. Keep
+the same archive root for older saved runs. Replay does not require a catalog.
 
 ## What the cutoff means
 
@@ -82,8 +94,10 @@ Create a private `expected.json` **from the statements**, not from application
 output. See the [fictional example](../fixtures/filings/example-02/expected.json).
 List revenue and operating income in dollars for the first year, then the
 second. `exact` holds both percentages and the unrounded percentage-point
-change as fractions. Specify the four cutoff cases, eligible accessions,
-reviewed scopes and one-decimal display strings.
+change as fractions. In order, test one second before and exactly at the
+second report's eligibility, then one second before and exactly at the
+amendment's eligibility. Specify eligible accessions, reviewed scopes and
+one-decimal display strings. Only the fourth case includes the amendment.
 
 ```powershell
 $env:RESEARCH_ACCEPTANCE_DIR = (Resolve-Path .local/m02-reference).Path

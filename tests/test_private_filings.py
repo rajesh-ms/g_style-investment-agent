@@ -3,6 +3,7 @@
 import json
 import os
 from collections import Counter
+from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 
@@ -22,6 +23,17 @@ def reconcile(folder: Path, temporary: Path) -> Counter:
                      archive_root=archive, filing_set_id=set_id)
     counts = Counter()
     assert len(expected["cases"]) == 4
+    # Check both sides of each boundary independently of the application's policy code.
+    reports = json.loads((folder / "manifest.json").read_text("utf-8"))["filings"]
+    boundaries = [
+        datetime.fromisoformat(report["filed"]).replace(hour=5, tzinfo=UTC) + timedelta(days=1)
+        for report in reports[1:]
+    ]
+    assert [datetime.fromisoformat(case["at"]) for case in expected["cases"]] == [
+        instant for boundary in boundaries for instant in (boundary - timedelta(seconds=1), boundary)
+    ]
+    assert [case["scopes"] for case in expected["cases"]] == [[], [], [], ["non_financial"]]
+    original_inputs = None
     with TestClient(app) as client:
         for case in expected["cases"]:
             response = client.post("/runs", json={
@@ -49,6 +61,9 @@ def reconcile(folder: Path, temporary: Path) -> Counter:
                 assert not replay["inputs"] and answer["metrics"] is None
                 continue
             inputs = replay["inputs"]
+            if original_inputs is None:
+                original_inputs = inputs
+            assert inputs == original_inputs
             assert [item["locator"] for item in inputs] == answer["citations"]
             assert [item["value"] for item in inputs] == expected["amounts_usd"]
             assert len(inputs) == 4

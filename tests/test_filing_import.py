@@ -19,6 +19,24 @@ def test_import_freezes_reviewed_bytes(manifest, archive):
     assert store.load("example-02").issuer == "EXAMPLE-02"
 
 
+@pytest.mark.parametrize("mismatch", ["issuer", "filer", "accession", "form"])
+def test_index_identity_cannot_be_supplied_by_unrelated_text(
+    imported, revise, amend_manifest, mismatch
+):
+    if mismatch == "issuer":
+        amend_manifest(lambda data: data.update(issuer="EXAMPLE-01"))
+    else:
+        original, changed = {
+            "filer": ("CIK: 9999999902", "CIK: 9999999901"),
+            "accession": ("9999999902-24-000001", "9999999902-24-000099"),
+            "form": ("Form 10-K", "Form 10-Q"),
+        }[mismatch]
+        revise("first-index.htm", original, changed)
+        revise("first-index.htm", "</body>", f"<p>See also {original}</p></body>")
+    with pytest.raises(InvalidSet):
+        imported()
+
+
 @pytest.mark.parametrize("problem", [
     "missing", "escape", "alias", "digest", "block", "review", "date", "offset", "cik",
     "index", "form", "listing", "binding", "url", "duplicate", "roles", "set_id",

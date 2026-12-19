@@ -41,12 +41,18 @@ def _publish(path: Path, payload: bytes):
         Path(temp.name).unlink()
 
 
-def validate_index(filing: Filing, data: bytes):
+def validate_index(filing: Filing, data: bytes, issuer: str):
     index = html_tree(data)
-    body = " ".join(index.itertext())
-    if (filing.accession not in body
-            or not re.search(rf"CIK:\s*0*{int(filing.cik)}\b", body)
-            or not re.search(rf"\bForm\s+{filing.form}(?![\w/])", body)):
+    titles = index.xpath("//title")
+    forms = index.xpath("//*[@id='formName']") or index.xpath("//h1")
+    companies = index.xpath("//*[contains(concat(' ', normalize-space(@class), ' '), ' companyName ')]")
+    filers = [text(node) for node in companies or index.xpath("//p") if "(Filer)" in text(node)]
+    if (len(titles) != 1
+            or not re.fullmatch(rf"(?:EDGAR )?Filing Documents for {filing.accession}", text(titles[0]))
+            or len(forms) != 1 or not re.match(rf"Form\s+{filing.form}(?![\w/])", text(forms[0]))
+            or len(filers) != 1 or not re.fullmatch(
+                rf"{re.escape(issuer)}\s*\(Filer\)\s*CIK\s*:\s*0*{int(filing.cik)}"
+                r"(?:\s*\(see all company filings\))?", filers[0], re.IGNORECASE)):
         raise InvalidSet("Index identity mismatch")
     for label, expected in {
         "Filing Date": filing.filed.isoformat(),
@@ -86,10 +92,25 @@ class FilingArchive:
         return data
 
     def load(self, set_id: str) -> ReviewedSet:
-        reviewed = parse_manifest(_read(self._catalog(set_id)))
+        catalog = self._catalog(set_id)
+        raw = _read(catalog)
+        if _read(_child(catalog.parent, f"{set_id}.sha256")) != _digest(raw).encode("ascii"):
+            raise InvalidSet("Catalog differs from the reviewed import")
+        reviewed = parse_manifest(raw)
         if reviewed.set_id != set_id:
             raise InvalidSet("Wrong catalog entry")
         return reviewed
+
+    def _publish_reviewed(self, reviewed: ReviewedSet, blobs: dict[str, bytes]) -> None:
+        catalog = self._catalog(reviewed.set_id)
+        raw = reviewed.model_dump_json().encode()
+        if catalog.exists() and _read(catalog) != raw:
+            raise InvalidSet("Existing catalog differs; use a new set ID")
+        for digest, payload in blobs.items():
+            _publish(self._blob(digest), payload)
+        pin = _child(catalog.parent, f"{reviewed.set_id}.sha256")
+        _publish(pin, _digest(raw).encode("ascii"))
+        _publish(catalog, raw)
 
 
 def _digest(data: bytes) -> str:
@@ -108,16 +129,15 @@ def import_set(manifest_path: Path, archive_root: Path) -> str:
             if b"undeclared automated tool" in data.lower() or b"request rate threshold exceeded" in data.lower():
                 raise InvalidSet("Access notice instead of filing")
             if role == "index":
-                validate_index(filing, data)
+                validate_index(filing, data, reviewed.issuer)
             blobs[doc.sha256] = data
         if isinstance(filing, AnnualFiling):
-            resolve_annual(filing, blobs[filing.documents["instance"].sha256], blobs[filing.primary_hash])
+            resolve_annual(filing, blobs[filing.documents["instance"].sha256],
+                           blobs[filing.primary_hash], new_import=True)
         else:
             reviewed_note(filing, blobs[filing.primary_hash])
     try:
-        for digest, payload in blobs.items():
-            _publish(store._blob(digest), payload)
-        _publish(store._catalog(reviewed.set_id), reviewed.model_dump_json().encode())
+        store._publish_reviewed(reviewed, blobs)
     except OSError as exc:
         raise InvalidSet("Could not publish the archive") from exc
     return reviewed.set_id

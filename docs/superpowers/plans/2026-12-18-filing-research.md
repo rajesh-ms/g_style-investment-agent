@@ -10,7 +10,7 @@
 
 **Spec:** [Approved M02 design](../specs/2026-12-18-filing-research-design.md) · [Roadmap](../../roadmap.md) · [M01 compatibility contract](2026-12-18-first-research-loop.md)
 
-**Implementation status:** `feat/m02-archived-filings` implements the offline path. Clean verification: 123 Python tests passed, one opt-in private check skipped, 13 browser tests passed, production build and type check passed. The fictional four-case rehearsal passed. **Step 5.6 is open:** the original documents and reviewed manifest are unavailable. See the [import guide](../../filing-import.md) to complete private acceptance. These results do not establish real-issuer compatibility.
+**Implementation status:** `feat/m02-archived-filings` implements the offline path. Clean verification: 141 Python tests passed, one opt-in private check skipped, 14 browser tests passed, production build and type check passed. The fictional four-case rehearsal passed. **Step 5.6 is open:** when explicitly enabled, the private check failed before the first case because the original documents and reviewed manifest are unavailable. See the [import guide](../../filing-import.md) to complete private acceptance. These results do not establish real-issuer compatibility.
 
 ## Global Constraints
 

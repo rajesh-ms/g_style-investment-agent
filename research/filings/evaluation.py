@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from ..margins import Source, metrics
-from ..verification import ABSTENTIONS, BLOCKED, Answer
+from ..verification import ABSTENTIONS, BLOCKED, Answer, verified_margin
 from .archive import FilingArchive, validate_index
 from .documents import InvalidEvidence, reviewed_note
 from .facts import FilingFact, resolve_annual, verify_fact
@@ -50,7 +50,7 @@ def evaluate_filing(archive: FilingArchive, snapshot: FilingSnapshot) -> FilingR
     blobs = {doc.sha256: archive.read_blob(doc.sha256)
              for report in snapshot.filings for doc in report.documents.values()}
     for report in snapshot.filings:
-        validate_index(report, blobs[report.documents["index"].sha256])
+        validate_index(report, blobs[report.documents["index"].sha256], snapshot.issuer)
         documents.append({
             "accession": report.accession, "form": report.form, "period_end": report.period_end.isoformat(),
             "filed": report.filed.isoformat(), "accepted": report.accepted.isoformat(),
@@ -87,8 +87,7 @@ def evaluate_filing(archive: FilingArchive, snapshot: FilingSnapshot) -> FilingR
                 continue
             facts = resolve_annual(report, blobs[report.documents["instance"].sha256],
                                    blobs[report.primary_hash])
-            for fact in (facts.revenue, facts.operating_income):
-                verify_fact(archive, fact)
+            verify_fact(archive, facts.revenue, facts.operating_income)
             period = "FY1" if report.period_end == snapshot.periods[0] else "FY2"
             source = Source(report.accession, snapshot.issuer, period, available_at(report), "USD",
                             facts.revenue.amount_usd, facts.operating_income.amount_usd)
@@ -105,10 +104,6 @@ def evaluate_filing(archive: FilingArchive, snapshot: FilingSnapshot) -> FilingR
         return abstain("missing_period")
     if any(item.revenue == 0 for item in annual.values()):
         return abstain("zero_revenue")
-    first, second, delta = metrics(annual["FY1"], annual["FY2"])
-    answer = Answer(
-        "verified", None, "No cause established from these figures.",
-        tuple(item["locator"] for item in inputs),
-        {"fy1_pct": str(first), "fy2_pct": str(second), "delta_pp": str(delta)},
-    )
+    values = metrics(annual["FY1"], annual["FY2"])
+    answer = verified_margin(tuple(item["locator"] for item in inputs), values)
     return FilingResult(answer, tuple(inputs), metadata)

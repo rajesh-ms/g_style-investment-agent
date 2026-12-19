@@ -115,6 +115,21 @@ def test_withdrawal_replay_still_checks_eligible_originals(amend_manifest, impor
         assert "metrics" not in replay.text
 
 
+def test_editing_the_catalog_cannot_reverse_a_withdrawal(amend_manifest, imported, tmp_path):
+    amend_manifest(lambda data: data["filings"][2].update(scope="withdrawal"))
+    store = imported()
+    with TestClient(create_app(tmp_path / "db", FIXTURE, archive_root=store.root,
+                               filing_set_id="example-02")) as app:
+        saved = app.post("/runs", json=QUESTION).json()
+        assert saved["answer"]["status"] == "blocked"
+        catalog = store.root / "sets/example-02.json"
+        catalog.write_bytes(catalog.read_bytes().replace(b"withdrawal", b"non_financial"))
+        assert app.get("/filing-sets").status_code == 409
+        refused = app.post("/runs", json=QUESTION)
+        assert refused.status_code == 409 and "metrics" not in refused.text
+        assert app.get(f"/runs/{saved['run_id']}").json() == saved
+
+
 def test_m01_history_and_filing_feedback_are_independent(client, tmp_path):
     old, receipt = json.loads((Path(__file__).parent / "fixtures/m01-run.json").read_text())
     with Journal(tmp_path / "runs.sqlite3").connect() as db:

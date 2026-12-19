@@ -78,6 +78,6 @@ npm.cmd --prefix web run test:e2e
 
 ## Privacy
 
-Runs, eligible source documents and feedback are stored locally in `.local/research.sqlite3` unless `RESEARCH_DB` specifies another path. Feedback is unverified and append-only. Only the owner may approve a specific improvement for use in future answers.
+The journal stores runs, eligible synthetic documents, filing snapshots and feedback in `.local/research.sqlite3` unless `RESEARCH_DB` specifies another path. Archived filing bytes and catalog checksums live separately in `.local/filings` unless `RESEARCH_ARCHIVE` specifies another path. Stop the API and back up both together. Feedback is unverified and append-only. Only the owner may approve a specific improvement for use in future answers.
 
 This repository is public. Use fictional examples in tests, issues and screenshots. Keep private notes, real portfolios, credentials and licensed data outside Git. The journal is not encrypted or authenticated; keep both services on loopback.

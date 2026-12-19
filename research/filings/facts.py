@@ -65,7 +65,7 @@ def _annual_contexts(root, filing: AnnualFiling) -> set[str]:
     valid = set()
     for context in root.findall(X + "context"):
         identifier = context.get("id")
-        if not identifier or identifier in seen:
+        if not identifier or re.search(r"\s", identifier) or identifier in seen:
             raise InvalidEvidence("Ambiguous context")
         seen.add(identifier)
         if (len(context.findall(X + "entity")) != 1
@@ -82,14 +82,16 @@ def _annual_contexts(root, filing: AnnualFiling) -> set[str]:
             and text_value(entity) == filing.cik
             and context.find(f"{X}entity/{X}segment") is None
             and context.find(X + "scenario") is None
-            and context.findtext(f"{X}period/{X}startDate") == filing.period_start.isoformat()
-            and context.findtext(f"{X}period/{X}endDate") == filing.period_end.isoformat()
+            and text_value(period.find(X + "startDate")) == filing.period_start.isoformat()
+            and text_value(period.find(X + "endDate")) == filing.period_end.isoformat()
         ):
             valid.add(identifier)
     return valid
 
 
 def text_value(node) -> str:
+    if len(node):
+        raise InvalidEvidence("Expected a single scalar value")
     return (node.text or "").strip()
 
 
@@ -115,9 +117,11 @@ def _cell_amount(primary, filing: AnnualFiling, cell: Cell) -> Decimal:
         raise InvalidEvidence("Statement cell missing") from exc
     if text(cells[0]) != cell.label or text(heading) != str(filing.period_end.year):
         raise InvalidEvidence("Wrong statement row or year")
-    value = value.replace("$", "").strip()
+    if value.count("$") > 1:
+        raise InvalidEvidence("Invalid statement amount")
+    value = value.removeprefix("$").strip()
     if value.startswith("(") and value.endswith(")"):
-        value = "-" + value[1:-1].strip()
+        value = "-" + value[1:-1].strip().removeprefix("$").strip()
     if not re.fullmatch(r"-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?", value):
         raise InvalidEvidence("Invalid statement amount")
     with localcontext() as ctx:
@@ -134,27 +138,37 @@ def _resolve(root, primary, filing: AnnualFiling, contexts: set[str], field: str
     if (concept.localname not in CONCEPTS[field]
             or not re.fullmatch(r"https?://fasb\.org/us-gaap/[0-9]{4}(?:-\d\d-\d\d)?", concept.namespace or "")):
         raise InvalidEvidence("Wrong accounting concept")
-    candidates = [n for n in root if n.tag == cell.concept and n.get("contextRef") in contexts]
+    candidates = [n for n in root if n.tag == cell.concept and n.get("contextRef", "").strip() in contexts]
     if len(candidates) != 1:
         raise InvalidEvidence("Missing or ambiguous consolidated value")
     node = candidates[0]
     _check_unit(root, node.get("unitRef"))
     value = text_value(node)
     if (node.get("{http://www.w3.org/2001/XMLSchema-instance}nil") in {"true", "1"}
-            or len(node) or not re.fullmatch(r"-?\d{1,24}(?:\.\d{1,6})?", value)):
+            or not re.fullmatch(r"-?\d{1,24}(?:\.\d{1,6})?", value)):
         raise InvalidEvidence("Invalid numeric value")
     amount = Decimal(value)
     if amount != Decimal(cell.usd) or amount != _cell_amount(primary, filing, cell):
         raise InvalidEvidence("Statement, instance and review disagree")
-    context = node.get("contextRef")
+    context = node.get("contextRef").strip()
     locator = f"{filing.accession}#{concept.localname}@{context}"
     return FilingFact(filing, field, cell.concept, context, "USD", amount, locator)
 
 
-def resolve_annual(filing: AnnualFiling, instance_bytes: bytes, primary_bytes: bytes) -> AnnualFacts:
+def resolve_annual(filing: AnnualFiling, instance_bytes: bytes, primary_bytes: bytes,
+                   *, new_import: bool = False) -> AnnualFacts:
     root = _instance(instance_bytes)
     primary = html_tree(primary_bytes)
     contexts = _annual_contexts(root, filing)
+    # A comparative can have the right context and amount in the wrong document.
+    # Legacy snapshots predate the required document-level reporting date.
+    dates = [n for n in root.findall("{*}DocumentPeriodEndDate")
+             if re.fullmatch(r"https?://xbrl\.sec\.gov/dei/\d{4}(?:-\d\d-\d\d)?",
+                             etree.QName(n).namespace or "")]
+    if new_import or dates:
+        if (len(dates) != 1 or dates[0].get("contextRef", "").strip() not in contexts
+                or text_value(dates[0]) != filing.period_end.isoformat()):
+            raise InvalidEvidence("Instance does not identify the original reporting period")
     return AnnualFacts(
         _resolve(root, primary, filing, contexts, "revenue"),
         _resolve(root, primary, filing, contexts, "operating_income"),
@@ -168,9 +182,9 @@ def read_annual(archive: "FilingArchive", filing: AnnualFiling) -> AnnualFacts:
     )
 
 
-def verify_fact(archive: "FilingArchive", fact: FilingFact) -> None:
-    if fact.field not in CONCEPTS:
-        raise InvalidEvidence("Unknown field")
+def verify_fact(archive: "FilingArchive", fact: FilingFact, *related: FilingFact) -> None:
+    """Re-read one original and check every supplied citation against that report."""
     resolved = read_annual(archive, fact.filing)
-    if fact != getattr(resolved, fact.field):
-        raise InvalidEvidence("Citation does not resolve to this fact")
+    for item in (fact, *related):
+        if item.field not in CONCEPTS or item != getattr(resolved, item.field):
+            raise InvalidEvidence("Citation does not resolve to this fact")

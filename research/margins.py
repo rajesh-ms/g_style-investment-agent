@@ -8,6 +8,9 @@ from fractions import Fraction
 from pathlib import Path
 
 
+FORMULA_VERSION = "operating-margin/v1"
+
+
 @dataclass(frozen=True)
 class Source:
     source_id: str

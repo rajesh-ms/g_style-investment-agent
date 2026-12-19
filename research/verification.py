@@ -1,6 +1,7 @@
 """Resolve citations against preserved documents before publishing any numbers."""
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Literal
 
 from .margins import Comparison, Source, metrics
@@ -21,6 +22,14 @@ ABSTENTIONS = {
     "conflicting_facts": "The eligible reports disagree on a financial fact.",
     "zero_revenue": "Operating margin is undefined when revenue is zero.",
 }
+
+
+def verified_margin(citations: tuple[str, ...], values: tuple[Decimal, Decimal, Decimal]) -> Answer:
+    before, after, change = values
+    return Answer(
+        "verified", None, "No cause established from these figures.", citations,
+        {"fy1_pct": str(before), "fy2_pct": str(after), "delta_pp": str(change)},
+    )
 
 
 def verify(comparison: Comparison, sources: tuple[Source, ...]) -> Answer:
@@ -52,11 +61,7 @@ def verify(comparison: Comparison, sources: tuple[Source, ...]) -> Answer:
 
     if any(not doc.agrees_with(periods[doc.period]) for doc in sources if doc.period in periods):
         return BLOCKED
-    before, after, change = metrics(periods["FY1"], periods["FY2"])
-    if (before, after, change) != (comparison.fy1_pct, comparison.fy2_pct, comparison.delta_pp):
+    values = metrics(periods["FY1"], periods["FY2"])
+    if values != (comparison.fy1_pct, comparison.fy2_pct, comparison.delta_pp):
         return BLOCKED
-    return Answer(
-        "verified", None, "No cause established from these figures.",
-        tuple(item.locator for item in comparison.inputs),
-        {"fy1_pct": str(before), "fy2_pct": str(after), "delta_pp": str(change)},
-    )
+    return verified_margin(tuple(item.locator for item in comparison.inputs), values)

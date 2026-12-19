@@ -12,6 +12,7 @@ import { Setups } from "./desk/Setups";
 import { Outcomes } from "./desk/Outcomes";
 import { Backtest } from "./desk/Backtest";
 import { Forecast } from "./desk/Forecast";
+import { Monthly } from "./desk/Monthly";
 import { Learning } from "./desk/Learning";
 import { request, type FilingSet, type Run } from "./research";
 
@@ -80,6 +81,7 @@ const workspaces = [
   { key: "outcomes", name: "Outcomes", panel: Outcomes },
   { key: "backtest", name: "Backtest", panel: Backtest },
   { key: "forecast", name: "Forecast Lab", panel: Forecast },
+  { key: "monthly", name: "Monthly selection", panel: Monthly },
   { key: "learning", name: "Learning", panel: Learning },
 ];
 

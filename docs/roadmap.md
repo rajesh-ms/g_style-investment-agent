@@ -35,6 +35,21 @@ The [design](superpowers/specs/2026-12-19-forecast-lab-design.md),
 | M15 | Inspect opposing evidence, targeted challenge, reply and remaining disagreement. |
 | M16 | Compare matched errors and downside recall; keep holdout and forward cohorts separate. |
 | M17 | Run the same study through the CLI and accessible desk, verify replay and reproduce explicitly. |
+| M18 | [Forecast integrity](forecast-verification.md#m18-integrity-checks): keep later events out of signals, isolate test periods and verify both outcome and position histories. |
+
+### Monthly selection (proposed)
+
+The [monthly experiment](superpowers/specs/2026-12-19-monthly-selection-design.md)
+is separate from the quarterly price study. These are acceptance criteria,
+not historical performance claims.
+
+| ID | Acceptance check |
+| --- | --- |
+| M19 | Reconstruct dated membership including departures, with an exclusion ledger. |
+| M20 | Compare monthly momentum, ridge and trees against complete, mature relative-return cohorts. |
+| M21 | Reconcile top-50 and equal-weight accounts, including delayed funding and corporate actions. |
+| M22 | Compare paired net returns, uncertainty, costs, delays and negative controls on locked dates. |
+| M23 | Register a paper portfolio before execution, then reconcile genuinely subsequent observations. |
 
 **Release rule:** Passing M04 tests is not authorization to activate a candidate.
 Only the owner can approve a specific reviewed change.

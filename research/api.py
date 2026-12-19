@@ -1,4 +1,4 @@
-"""Loopback HTTP interface for the synthetic demo."""
+"""Loopback HTTP interface for synthetic and locally archived research."""
 
 import os
 from datetime import datetime
@@ -9,6 +9,8 @@ from uuid import UUID
 from fastapi import FastAPI, HTTPException, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints, field_validator
 
+from .filings import FilingArchive, InvalidSet
+from .filings.models import SET_ID
 from .journal import IntegrityError, Journal, SubmissionConflict
 
 
@@ -26,6 +28,14 @@ class Question(BaseModel):
     model_config = ConfigDict(extra="forbid")
     intent: Literal["margin_change"]
     decision_at: AwareDatetime
+    filing_set_id: Annotated[str, StringConstraints(pattern=SET_ID)] | None = None
+
+    @field_validator("filing_set_id", mode="before")
+    @classmethod
+    def explicit_selection(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Omit the set ID for synthetic research")
+        return value
 
     @field_validator("decision_at", mode="before")
     @classmethod
@@ -35,12 +45,31 @@ class Question(BaseModel):
         return datetime.fromisoformat(value)
 
 
-def create_app(db_path: Path, source_path: Path) -> FastAPI:
-    app = FastAPI(title="Synthetic research")
-    journal = Journal(db_path)
+def create_app(db_path: Path, source_path: Path, *, archive_root: Path | None = None,
+               filing_set_id: str | None = None) -> FastAPI:
+    app = FastAPI(title="Local research")
+    archive = FilingArchive(archive_root) if archive_root else None
+    journal = Journal(db_path, archive)
+
+    @app.get("/filing-sets")
+    def catalog():
+        if not filing_set_id or archive is None:
+            return []
+        try:
+            reviewed = archive.load(filing_set_id)
+        except InvalidSet:
+            raise HTTPException(409, "Configured archive is unavailable") from None
+        return [{"set_id": reviewed.set_id, "issuer": reviewed.issuer, "periods": reviewed.periods}]
 
     @app.post("/runs", status_code=201)
     def create_run(question: Question):
+        if question.filing_set_id is not None:
+            if archive is None or question.filing_set_id != filing_set_id:
+                raise HTTPException(404, "Filing set not available")
+            try:
+                return journal.create_filing(question.filing_set_id, question.decision_at)
+            except InvalidSet:
+                raise HTTPException(409, "Filing evidence could not be verified.") from None
         return journal.create(source_path, question.decision_at)
 
     def open_run(run_id: str, *, replay: bool = False):
@@ -86,4 +115,6 @@ def create_app(db_path: Path, source_path: Path) -> FastAPI:
 app = create_app(
     ROOT / os.environ.get("RESEARCH_DB", ".local/research.sqlite3"),
     ROOT / "fixtures/example-01.json",
+    archive_root=ROOT / os.environ.get("RESEARCH_ARCHIVE", ".local/filings"),
+    filing_set_id=os.environ.get("RESEARCH_FILING_SET"),
 )

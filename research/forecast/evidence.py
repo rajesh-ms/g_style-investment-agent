@@ -127,34 +127,52 @@ def _resolve_inputs(e, sources, cutoff, observations):
             key = s.get("supersedes")
 
 
+def _bound_signals(row, receipts, cutoff):
+    signals = []
+    observed = set()
+    for e in row["evidence"]:
+        derived = isinstance(e, dict) and e.get("policy") == "signals-v1"
+        if not derived and receipts is None:
+            continue
+        key = e["id"]
+        require(key not in observed and e["label"].strip())
+        require(number(e["value"]) and row["features"][key] == e["value"])
+        observed.add(key)
+        if derived:
+            signals.append(e)
+        else:
+            receipts.control(e, row.get("instrument", row["symbol"]), row["cut"], cutoff)
+    if receipts is not None:
+        require({k for k, v in row["features"].items() if v is not None} == observed)
+    return signals
+
+
 def check_signals(data, receipts):
     """Resolve signal inputs and their ancestors, keeping pilot receipts opaque."""
     sources = receipts.sources if receipts else _reconstruction_sources(data["sources"])
     observations = {}
     rows, expected = [], []
     for row in data["rows"]:
-        signals = [e for e in row["evidence"] if isinstance(e, dict) and e.get("policy") == "signals-v1"]
+        cutoff = instant(window(row["cut"])["cutoff"])
+        signals = _bound_signals(row, receipts, cutoff)
         if not signals:
             continue
-        cutoff = instant(window(row["cut"])["cutoff"])
         for e in signals:
             _resolve_inputs(e, sources, cutoff, observations)
-        if receipts:
-            rows.append(dict(row, features={}, evidence=[], signal_gaps={}))
-            expected.append(signals)
+        rows.append(dict(row, features={}, evidence=[], signal_gaps={}))
+        expected.append(signals)
 
     if receipts is None:
         for s in data["sources"]:
             if isinstance(s, dict) and {"kind", "digest", "rights"} <= s.keys():
                 require(s["id"] in observations)
-        return
-
-    require(sources.keys() == receipts.used | observations.keys())
+    else:
+        require(sources.keys() == receipts.used | observations.keys())
     if not rows:
         return
     # One Book per signal date across the reviewed export. Comparing all metadata
     # also binds secondary inputs, policy, lags and methods.
-    replay = enrich(dict(mode="as_of", sources=[], rows=rows), list(observations.values()))
+    replay = enrich(dict(mode=data["mode"], sources=[], rows=rows), list(observations.values()))
     for row, signals in zip(replay["rows"], expected, strict=True):
         by_id = {e["id"]: e for e in row["evidence"]}
         for e in signals:

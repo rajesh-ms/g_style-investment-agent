@@ -1,6 +1,7 @@
 """Quarterly forecasts. Fit on prior returns, report prices in starting units."""
 
 from collections import defaultdict
+from dataclasses import dataclass
 from math import isfinite
 from platform import python_version
 
@@ -77,6 +78,8 @@ def _ridge(values, missing, y):
     penalty = np.eye(design.shape[1]) * len(y) * _PENALTY
     penalty[-1, -1] = 0
     weights = np.linalg.solve(x.T @ x + penalty, x.T @ y)
+    if not np.isfinite(weights).all():
+        raise FloatingPointError("Nonfinite ridge weights")
     return np.clip(design[len(y):] @ weights, -_POINT_CAP, _POINT_CAP)
 
 
@@ -116,12 +119,18 @@ def _calibrate(prices, points, sample):
     return results
 
 
-def _fit(function, *args):
+@dataclass(frozen=True)
+class _Unavailable:
+    reason: str
+    failed: bool = False
+
+
+def _fit(function, *args) -> np.ndarray | _Unavailable:
     """A numerical failure is local to one arm and its dependants."""
     try:
         return function(*args)
     except (np.linalg.LinAlgError, ArithmeticError):
-        return "Numerical fit failed"
+        return _Unavailable("Numerical fit failed", failed=True)
 
 
 def _ridge_arms(fields, values, missing, y, controls_only):
@@ -135,15 +144,18 @@ def _ridge_arms(fields, values, missing, y, controls_only):
     arms["expanded"] = fit(fields)
     for family in _FAMILIES:
         added = tuple(key for key in fields if key.startswith(family + "_"))
-        gap = "No training evidence for this family"
+        gap = _Unavailable("No training evidence for this family")
         arms["plus_" + family] = fit(_CORE + added) if added else gap
         arms["without_" + family] = fit([key for key in fields if key not in added]) if added else gap
     return arms
 
 
-def _withheld(reason):
-    return dict(point=None, direction=None, probability=None, probability_call=None,
-                bear=None, base=None, bull=None, n=0, reason=reason)
+def _withheld(reason: str, *, failed: bool = False):
+    result = dict(point=None, direction=None, probability=None, probability_call=None,
+                  bear=None, base=None, bull=None, n=0, reason=reason)
+    if failed:
+        result["failed"] = True
+    return result
 
 
 def _ar(train, test, y):
@@ -179,24 +191,25 @@ def _forecast_cut(train, test, history, controls_only=False):
     combined = _sample(history, "combined")
     if not controls_only:
         tree = _fit(models_tree.boost, np.column_stack((values, missing)), y)
-        returns["tree"] = tree if isinstance(tree, str) else np.clip(tree, -_POINT_CAP, _POINT_CAP)
+        returns["tree"] = tree if isinstance(tree, _Unavailable) else np.clip(tree, -_POINT_CAP, _POINT_CAP)
         returns["ar"] = _fit(_ar, train, test, y)
-        if any(isinstance(returns[name], str) for name in _WEIGHTS):
-            returns["blend"] = "Blend component unavailable"
+        gaps = [returns[name] for name in _WEIGHTS if isinstance(returns[name], _Unavailable)]
+        if gaps:
+            returns["blend"] = _Unavailable("Blend component unavailable", failed=any(g.failed for g in gaps))
         else:
             returns["blend"] = sum(weight * returns[name] for name, weight in _WEIGHTS.items())
-        if isinstance(returns["combined"], str):
-            returns["corrected"] = "Combined fit unavailable"
+        if isinstance(returns["combined"], _Unavailable):
+            returns["corrected"] = _Unavailable("Combined fit unavailable", failed=returns["combined"].failed)
         elif _sufficient(*combined):
             corrected = (1 + returns["combined"]) * combined[0].mean() - 1
             returns["corrected"] = np.clip(corrected, -_POINT_CAP, _POINT_CAP)
         else:
-            returns["corrected"] = "Insufficient settled combined predictions"
+            returns["corrected"] = _Unavailable("Insufficient settled combined predictions")
     results = [{} for _ in test]
     for name, arm in returns.items():
-        if isinstance(arm, str):
+        if isinstance(arm, _Unavailable):
             for row in results:
-                row[name] = _withheld(arm)
+                row[name] = _withheld(arm.reason, failed=arm.failed)
             continue
         with np.errstate(over="ignore"):
             points = prices * (1 + arm)
@@ -209,7 +222,7 @@ def _forecast_cut(train, test, history, controls_only=False):
             elif np.isnan(value) and name in ("ar", "blend"):
                 row[name] = _withheld("Incomplete monthly lag history")
             else:
-                row[name] = _withheld("Point outside price range")
+                row[name] = _withheld("Point outside price range", failed=True)
     return results
 
 

@@ -12,7 +12,6 @@ from ..market_review import instant
 from .dates import window
 from .evidence import Receipts, check_member, check_signals, require as _require
 from .evidence import check_source as check_source  # Public settlement gate
-from .signals_vintages import number
 
 
 def _unique(items):
@@ -39,12 +38,18 @@ def validate(data: dict):
             _require(data["basis"] == "as_traded" and data["reviewed"] is True)
             receipts = Receipts(data["sources"])
         keys = {}
+        instrument_dates = set()
         for r in data["rows"]:
             key = r["symbol"], r["cut"], r["end"]
             _require(re.fullmatch("[A-Z0-9][A-Z0-9.-]{0,47}", r["symbol"]) and key not in keys)
             dates = window(r["cut"])
             _require(r["end"] == dates["end"])
-            keys[key] = r.get("instrument", r["symbol"])
+            instrument = r.get("instrument", r["symbol"])
+            _require(isinstance(instrument, str) and instrument and instrument == instrument.strip())
+            sample = instrument, r["cut"]
+            _require(sample not in instrument_dates)
+            instrument_dates.add(sample)
+            keys[key] = instrument
             _require(isinstance(r["evidence"], list) and isinstance(r["features"], dict))
             _require(not {"y", "actual", "outcome"}.intersection(r.keys() | r["features"].keys()))
             _require(all(v is None or type(v) in (float, int) for v in r["features"].values()))
@@ -53,22 +58,19 @@ def validate(data: dict):
             if verified:
                 cutoff = instant(dates["cutoff"])
                 check_member(r, cutoff)
-                source = receipts.close(r["source"], keys[key], r["cut"], r["price"], cutoff)
+                source = receipts.close(r["source"], instrument, r["cut"], r["price"], cutoff)
                 _require(r["available_at"] == source["available_at"])
-                observed = set()
-                for e in r["evidence"]:
-                    _require(e["id"] not in observed and e["label"].strip())
-                    _require(number(e["value"]) and r["features"][e["id"]] == e["value"])
-                    if e.get("policy") != "signals-v1":
-                        receipts.control(e, keys[key], r["cut"], cutoff)
-                    observed.add(e["id"])
-                _require({k for k, v in r["features"].items() if v is not None} == observed)
         outcomes = set()
         for r in data["outcomes"]:
             key = r["symbol"], r["cut"], r["end"]
             _require(key in keys and key not in outcomes)
             outcomes.add(key)
             _require(type(r["actual"]) in (float, int) and r["actual"] > 0)
+            notes = r.get("attributions", {})
+            _require(isinstance(notes, dict))
+            for note in notes.values():
+                _require(isinstance(note, dict) and note.keys() <= {"cause", "reference"})
+                _require(all(isinstance(value, str) and value.strip() for value in note.values()))
             if r["available_at"] is not None or data["mode"] != "reconstruction":
                 _require(instant(r["available_at"]) >= close(day(r["end"])))
             if verified:

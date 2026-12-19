@@ -46,6 +46,14 @@ def test_cannot_claim_as_of_or_inject_a_label(tmp_path):
         archive.save(tmp_path, data)
 
 
+@pytest.mark.parametrize("notes", [{"flat": None}, {"flat": {"cause": [], "reference": 1}}, []])
+def test_malformed_attributions_are_rejected_before_a_holdout_can_be_claimed(notes):
+    data = example.dataset()
+    data["outcomes"][0]["attributions"] = notes
+    with pytest.raises(ValueError):
+        archive.validate(data)
+
+
 def test_example_has_all_dates_and_an_open_horizon():
     from research.forecast.example import dataset
     data = dataset()
@@ -55,13 +63,17 @@ def test_example_has_all_dates_and_an_open_horizon():
     assert max(r["end"] for r in data["rows"]) == "2027-03-31"
 
 
-def receipt(key, kind, value, period, stamp, unit="fraction", **fields):
+def observation(key, kind, value, period, stamp, unit="fraction", **fields):
     record = dict(id=key, kind=kind, instrument="DEMO", source="fiction", locator=key,
                   version="1", rights="use-retain", revision=1, period=period, unit=unit,
                   value=value, available_at=stamp, retrieved_at=stamp) | fields
     raw = json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    digest = sha256(raw.encode()).hexdigest()
-    return dict(record, digest=digest, sha256=digest, use=True, retain=True)
+    return dict(record, digest=sha256(raw.encode()).hexdigest())
+
+
+def receipt(*args, **fields):
+    record = observation(*args, **fields)
+    return dict(record, sha256=record["digest"], use=True, retain=True)
 
 
 def reviewed():
@@ -78,9 +90,47 @@ def reviewed():
                 sources=[start, end], rows=[row], outcomes=[outcome])
 
 
+def reconstruction():
+    data = reviewed()
+    data.update(mode="reconstruction", sources=[dict(id="pilot", version=1)], outcomes=[])
+    data["rows"][0].pop("source")
+    return data
+
+
 def test_reviewed_closes_round_trip(tmp_path):
     data = reviewed()
     assert archive.load(tmp_path, archive.save(tmp_path, data)) == data
+
+
+@pytest.mark.parametrize("mode", ["as_of", "reconstruction", "fictional"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_one_row_per_instrument_and_signal_date(mode, explicit):
+    data = reviewed() if mode == "as_of" else reconstruction() | {"mode": mode}
+    row = data["rows"][0]
+    if explicit:
+        row["instrument"] = "DEMO"
+    data["rows"].append(dict(row, symbol="ALIAS", instrument="DEMO"))
+    with pytest.raises(ValueError):
+        archive.validate(data)
+
+
+@pytest.mark.parametrize("instrument", [None, 42, "", "  ", "DEMO "])
+def test_only_an_absent_instrument_defaults_to_symbol(instrument):
+    data = reconstruction()
+    data["rows"][0]["instrument"] = instrument
+    with pytest.raises(ValueError):
+        archive.validate(data)
+
+
+def test_instrument_can_change_symbol_between_dates_but_symbol_must_be_unambiguous():
+    data = reconstruction()
+    row = data["rows"][0]
+    data["rows"].append(dict(row, symbol="NEW", instrument="DEMO",
+                             cut="2026-09-18", end="2026-12-31"))
+    archive.validate(data)
+    data["rows"].append(dict(row, instrument="OTHER"))
+    with pytest.raises(ValueError):
+        archive.validate(data)
 
 
 @pytest.mark.parametrize(("table", "change"), [
@@ -181,24 +231,14 @@ def test_cannot_select_superseded_close():
 
 
 def enriched(mode="as_of", **extra):
-    data = reviewed()
-    if mode == "reconstruction":
-        data.update(mode=mode, sources=[dict(id="pilot", version=1)], outcomes=[])
-        data["rows"][0].pop("source")
-    records = [
-        receipt("old", "rate", .01, "2026-05-15", "2026-05-16T12:00:00Z", instrument="rate"),
-        receipt("prior", "rate", .02, "2026-05-15", "2026-05-17T12:00:00Z",
-                revision=2, supersedes="old", instrument="rate"),
-        receipt("latest", "rate", .04, "2026-06-01", "2026-06-02T12:00:00Z", instrument="rate"),
-    ]
-    observations = [{k: v for k, v in r.items() if k not in ("use", "retain", "sha256")}
-                    for r in records]
-    if extra:
-        observations[0].update(extra)
-        observations[0].pop("digest")
-        raw = json.dumps(observations[0], sort_keys=True, separators=(",", ":"))
-        observations[0]["digest"] = sha256(raw.encode()).hexdigest()
-    return enrich(data, observations)
+    data = reconstruction() if mode == "reconstruction" else reviewed()
+    return enrich(data, [
+        observation("old", "rate", .01, "2026-05-15", "2026-05-16T12:00:00Z",
+                    instrument="rate", **extra),
+        observation("prior", "rate", .02, "2026-05-15", "2026-05-17T12:00:00Z",
+                    revision=2, supersedes="old", instrument="rate"),
+        observation("latest", "rate", .04, "2026-06-01", "2026-06-02T12:00:00Z", instrument="rate"),
+    ])
 
 
 @pytest.mark.parametrize("flags", [{}, {"use": True}, {"retain": True}, {"use": True, "retain": True}])
@@ -227,17 +267,61 @@ def test_recheck_all_enrichment_receipts(mode, key, change):
         archive.validate(data)
 
 
+@pytest.mark.parametrize("mode", ["as_of", "reconstruction"])
 @pytest.mark.parametrize("change", [
     dict(inputs=["latest"]), dict(inputs=["latest", "missing"]), dict(source="old"),
+    dict(inputs=["latest", "prior", "old"]),
     dict(value=.99), dict(lag_days=[17, 2]), dict(policy="unreviewed"),
 ])
-def test_recompute_derived_values_and_lineage(change):
-    data = enriched()
+def test_recompute_derived_values_and_lineage(mode, change):
+    data = enriched(mode)
     archive.validate(data)
     row = data["rows"][0]
     e = next(e for e in row["evidence"] if e["id"] == "macro_rate_change")
     e.update(change)
     row["features"][e["id"]] = e["value"]
+    with pytest.raises(ValueError):
+        archive.validate(data)
+
+
+@pytest.mark.parametrize("value", [.99, None])
+def test_reconstruction_binds_feature_to_signal_evidence(value):
+    data = enriched("reconstruction")
+    data["rows"][0]["features"]["macro_rate"] = value
+    with pytest.raises(ValueError):
+        archive.validate(data)
+
+
+def test_reconstruction_replays_even_a_rehashed_source():
+    data = enriched("reconstruction")
+    latest = next(s for s in data["sources"] if s["id"] == "latest")
+    latest.update(receipt("latest", "rate", .09, "2026-06-01", "2026-06-02T12:00:00Z",
+                          instrument="rate"))
+    with pytest.raises(ValueError):
+        archive.validate(data)
+
+
+def test_reconstruction_rejects_duplicate_signal_claims():
+    data = enriched("reconstruction")
+    evidence = data["rows"][0]["evidence"]
+    evidence.append(dict(evidence[0]))
+    with pytest.raises(ValueError):
+        archive.validate(data)
+
+
+def test_reconstruction_keeps_pilot_evidence_and_date_only_filings(tmp_path):
+    data = reconstruction()
+    row = data["rows"][0]
+    row["split"] = "A"
+    row["features"]["mom"] = .1
+    row["evidence"].append(dict(id="pilot:DEMO:mom", label="mom", source="pilot", value=.1))
+    earnings = dict(key="eps", kind="eps_ttm", value=5, period="2026-03-31", unit="USD/share",
+                    retrieved_at="2026-06-18T12:00:00Z", basis="diluted", split="A")
+    data = enrich(data, [observation(**earnings, stamp="2026-06-17")])
+    restored = archive.load(tmp_path, archive.save(tmp_path, data))
+    assert restored == data
+    assert restored["rows"][0]["features"]["fund_pe"] == 11
+    data["sources"][-1] = receipt(**earnings, stamp="2026-06-18")
     with pytest.raises(ValueError):
         archive.validate(data)
 

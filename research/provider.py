@@ -21,6 +21,14 @@ class ProviderError(RuntimeError):
     """A bridge failure safe to report without request or response details."""
 
 
+class MalformedToolOutput(ProviderError):
+    """The returned JSON or tool selection was malformed."""
+
+
+class ProviderTimeout(ProviderError):
+    """The bridge request exceeded its deadline."""
+
+
 def _selection_parameters() -> dict:
     return {
         "type": "object",
@@ -61,7 +69,7 @@ def _payload(model: str, prompt: str, question: str, name: str, parameters: dict
 def _unique_fields(pairs: list) -> dict:
     fields = dict(pairs)
     if len(fields) != len(pairs):
-        raise ProviderError("Duplicate provider fields.")
+        raise MalformedToolOutput("Duplicate provider fields.")
     return fields
 
 
@@ -69,9 +77,9 @@ def _decode(data: str | bytes) -> dict:
     try:
         value = json.loads(data, object_pairs_hook=_unique_fields)
     except (ValueError, RecursionError):
-        raise ProviderError("Invalid provider JSON.") from None
+        raise MalformedToolOutput("Invalid provider JSON.") from None
     if not isinstance(value, dict):
-        raise ProviderError("Expected a provider object.")
+        raise MalformedToolOutput("Expected a provider object.")
     return value
 
 
@@ -85,7 +93,7 @@ def _arguments(result: dict, name: str) -> dict:
         raise ProviderError("Invalid provider response.")
     calls = [item for item in result["output"] if item.get("type") != "reasoning"]
     if len(calls) != 1:
-        raise ProviderError("Expected exactly one tool call.")
+        raise MalformedToolOutput("Expected exactly one tool call.")
     call = calls[0]
     if (
         call.get("type") != "function_call"
@@ -94,7 +102,7 @@ def _arguments(result: dict, name: str) -> dict:
         or not isinstance(call.get("arguments"), str)
         or call.keys() - {"id", "call_id", "status", "type", "name", "arguments"}
     ):
-        raise ProviderError("Invalid provider tool call.")
+        raise MalformedToolOutput("Invalid provider tool call.")
     return _decode(call["arguments"])
 
 
@@ -155,10 +163,10 @@ def _post(payload: dict, timeout: float) -> dict:
             finally:
                 timer.cancel()
     except TimeoutError:
-        raise ProviderError("Provider timed out.") from None
+        raise ProviderTimeout("Provider timed out.") from None
     except (OSError, HTTPException):
         if monotonic() >= deadline:
-            raise ProviderError("Provider timed out.") from None
+            raise ProviderTimeout("Provider timed out.") from None
         raise ProviderError("Provider unavailable.") from None
 
 
@@ -219,7 +227,7 @@ def call_tool(
     elapsed = int((monotonic() - start) * 1000)
     arguments = _arguments(result, name)
     if not _matches(arguments, parameters):
-        raise ProviderError("Invalid provider arguments.")
+        raise MalformedToolOutput("Invalid provider arguments.")
     return {
         "arguments": arguments,
         "usage": {

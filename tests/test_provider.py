@@ -100,12 +100,23 @@ def test_selection_sends_preview_to_loopback_and_retains_only_kind_and_usage(bri
 
 
 @pytest.mark.parametrize("response", [
-    b"not JSON: example-private",
-    [],
     {"status": "incomplete", "output": [CALL]},
     {"status": "completed", "error": {"message": "example-private"}, "output": [CALL]},
-    {"status": "completed", "output": []},
     {"status": "completed", "output": [None]},
+])
+def test_failed_provider_response_is_not_a_malformed_selection(bridge, response):
+    respond, *_ = bridge
+    respond(response)
+    with pytest.raises(provider.ProviderError) as failure:
+        provider.select_tool(QUESTION, **OPTIONS, timeout=1)
+    assert not isinstance(failure.value, provider.MalformedToolOutput)
+    assert "example-private" not in str(failure.value)
+
+
+@pytest.mark.parametrize("response", [
+    b"not JSON: example-private",
+    [],
+    {"status": "completed", "output": []},
     {"status": "completed", "output": [CALL, CALL]},
     {"status": "completed", "output": [CALL, {"type": "message", "text": "example-private"}]},
     {"status": "completed", "output": [CALL | {"name": "edit_run"}]},
@@ -116,7 +127,7 @@ def test_selection_sends_preview_to_loopback_and_retains_only_kind_and_usage(bri
 def test_only_one_completed_read_call_is_accepted(bridge, response):
     respond, *_ = bridge
     respond(response)
-    with pytest.raises(provider.ProviderError) as failure:
+    with pytest.raises(provider.MalformedToolOutput) as failure:
         provider.select_tool(QUESTION, **OPTIONS, timeout=1)
     assert "example-private" not in str(failure.value)
 
@@ -138,7 +149,7 @@ def test_selection_rejects_anything_but_one_allowed_kind(bridge, arguments):
     respond, *_ = bridge
     respond({"status": "completed", "output": [CALL | {"arguments": arguments}],
              "usage": {"total_tokens": 2}})
-    with pytest.raises(provider.ProviderError) as failure:
+    with pytest.raises(provider.MalformedToolOutput) as failure:
         provider.select_tool(QUESTION, **OPTIONS, timeout=1)
     assert "example-private" not in str(failure.value)
 
@@ -182,6 +193,8 @@ def test_transport_failure_is_safe_without_redirect_retry_or_fallback(bridge, fa
         connect.side_effect = failure
     with pytest.raises(provider.ProviderError) as error:
         provider.select_tool(QUESTION, **OPTIONS, timeout=1)
+    assert not isinstance(error.value, provider.MalformedToolOutput)
+    assert isinstance(error.value, provider.ProviderTimeout) == isinstance(failure, TimeoutError)
     assert connect.call_count == 1
     assert "example-key" not in str(error.value) + caplog.text
     assert QUESTION not in str(error.value) + caplog.text
@@ -249,7 +262,7 @@ def test_comparison_checks_each_reference_against_the_supplied_schema(bridge, re
     if valid:
         assert provider.call_tool(**options)["arguments"] == arguments
     else:
-        with pytest.raises(provider.ProviderError):
+        with pytest.raises(provider.MalformedToolOutput):
             provider.call_tool(**options)
 
 
@@ -283,7 +296,7 @@ def test_slow_continuous_response_is_cancelled_at_the_total_deadline(bridge):
     thread = Thread(target=trickle, daemon=True)
     thread.start()
     start = monotonic()
-    with pytest.raises(provider.ProviderError, match="timed out"):
+    with pytest.raises(provider.ProviderTimeout, match="timed out"):
         provider.select_tool(QUESTION, **OPTIONS, timeout=0.2)
     assert monotonic() - start < 0.95
     assert closed.wait(0.5)

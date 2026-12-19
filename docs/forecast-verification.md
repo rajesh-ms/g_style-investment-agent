@@ -36,14 +36,44 @@ explain horizontal scrolling and can be scrolled with the keyboard. Checked
 the production build in Chromium at 320, 390 and 1,220 pixels using fictional
 examples. These were emulated viewports, not physical devices or Safari.
 
+## Follow-up review of `f71ad3e..24de294`
+
+### Standards
+
+The review identified four documented issues, six maintainability concerns
+and one ineffective replay test. The report now pairs inputs and prices with
+available source locators and shows UTC decision times. Numerical failures
+are distinct from abstentions. The catalog and direct reads use one rule for
+browser-visible reports. Provider retries use error types instead of message
+text. The model and scorer share control IDs; the independent parity check
+keeps its own expected order. The review also removed repeated case-key and
+default-selection logic. The replay test now catches an actual solver call.
+
+### Spec
+
+Seven findings, including the numerical failure issue above. The three most
+serious concerned accepting changed settlement terms or the wrong instrument,
+using altered derived features, and counting aliases as separate calibration
+observations. Regression tests exercise each refusal. The remaining checks
+cover zero-coverage previews, documented miss attribution after prediction
+and explicit observation dates for fallback prices. No new model was added.
+
+Compatibility checks cover reopening legacy evidence without a locator,
+reproducing receipts that originally ignored attribution notes, and rejecting
+malformed notes before a holdout claim. Older unbound forward quotes do not
+qualify under the [settlement rules](forecast.md#other-confirmed-actions).
+
 ## Repeating the checks
 
-The clean Python and web installs succeeded. `pip check` found no broken
-requirements. All 783 Python tests passed with warnings treated as errors
-and no skips, including the opt-in checks below. The production build and
-TypeScript check passed. All 69 Chromium tests passed, including 15 Forecast
-Lab cases. The isolated browser checkout matched the working source, tests,
-fixtures and dependency files. The UI detector reported no findings.
+`pip check`, the production build and TypeScript passed. The follow-up run
+with private and provider checks passed all 818 Python tests then collected.
+After five additional compatibility cases, the offline run passed 815 tests
+and skipped the eight opt-ins. Both runs treated warnings as errors.
+
+All 70 Chromium tests passed on the full rerun, including 16 Forecast Lab
+cases. The first run stopped on a Windows directory rename during valuation
+fixture setup. The isolated browser checkout matched the working source,
+tests, fixtures and dependency files. The UI detector reported no findings.
 
 Follow the [clean setup](../README.md). For the private checks set
 `RESEARCH_ACCEPTANCE_DIR` and `RESEARCH_MARKET_CHECK_DIR` to the reviewed

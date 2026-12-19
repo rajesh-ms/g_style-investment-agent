@@ -7,6 +7,7 @@ export const route = "/?tool=forecast";
 export const link = (id: string) => `${route}&record=${encodeURIComponent(id)}`;
 export const focus = (node: HTMLElement | null) => node?.focus();
 export const utc = (s: string) => s.replace("T", " ").replace(/Z$/, " UTC");
+export const decisionTime = (s: string) => utc(s).replace(/:00 UTC$/, " UTC");
 export type Value = number | null;
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const rate = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 2 });
@@ -22,6 +23,8 @@ const labels: Record<string, string> = {
 export const cohort = (mode: string) => Object.hasOwn(labels, mode) ? labels[mode] : mode;
 export type Dataset = { id: string; name: string; mode: string; cuts: string[]; symbols: number };
 export type RunDraft = { action: "run"; dataset_id: string; cuts: string[] };
+export const defaultRun = (dataset: Dataset): RunDraft =>
+  ({ action: "run", dataset_id: dataset.id, cuts: dataset.cuts.slice(-8) });
 export type ReviewDraft = {
   action: "review"; parent_id: string; symbol: string; cut: string; mode: "none" | "local" | "copilot";
 };
@@ -41,6 +44,7 @@ export type Evidence = {
 };
 export type Case = {
   symbol: string; cut: string; end: string; price: Value; actual: Value; status: string;
+  cutoff: string; observed_cut: string | null; observed_end: string; challenger_reason: string | null;
   reason: string | null; predictions: Record<string, Prediction>; original?: Record<string, Value>;
   errors: Record<string, { dollars: Value; percentage: Value; return_error: Value } | null>;
   evidence: Evidence[]; cohort?: string;
@@ -53,7 +57,7 @@ export type Catalog = { datasets: Dataset[]; records: RecordInfo[]; progress: Pr
 export type RunResult = { cases: Case[]; summary: Summary; manifest: object; cohort?: string };
 type Receipt = RecordInfo & { mode: string; cohort?: string; digest?: string };
 export type Run = Receipt & { action: ReportRequest["action"]; request: ReportRequest; result: RunResult };
-export type Review = Receipt & { action: "review"; request: ReviewDraft; result: ReviewResult };
+export type Review = Receipt & { action: "review"; cutoff: string; request: ReviewDraft; result: ReviewResult };
 export type Saved = Run | Review | (Receipt & {
   status: "failed" | "interrupted"; request: ReportRequest | ReviewDraft;
   result: { reason?: string; error?: string; done?: number } | null;

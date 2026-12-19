@@ -1,4 +1,4 @@
-import { link, type Review } from "./ForecastData";
+import { decisionTime, link, type Review } from "./ForecastData";
 import styles from "./forecast.module.css";
 
 export const modes = { none: "No review", local: "Local rules (offline)", copilot: "Copilot (opt in)" };
@@ -17,7 +17,7 @@ export type ReviewResult = {
   mode: keyof typeof modes; status: string; missing: string[];
   factors: Record<string, { factor: string; state: string; pivot: number }>;
   arms: Partial<Record<"none" | "single" | "sealed" | "challenged", Arm>>;
-  usage: { calls: number; tokens: number; cost: string | null; seconds?: number };
+  usage: { calls: number; tokens: number | null; cost: string | null; latency_ms: number };
 };
 const names = { none: "No review", single: "Single assessment", sealed: "Sealed assessments",
   challenged: "Challenge and reply" };
@@ -44,11 +44,11 @@ export function ForecastReview({ review }: { review: Review }) {
   const target = `${link(parent_id)}&${new URLSearchParams({ symbol, cut })}#evidence`;
   return <section aria-label="Evidence review">
     <h2>Evidence review · {symbol}</h2>
-    <p>{cut} · {modes[mode]} · {status}</p>
+    <p><time dateTime={review.cutoff}>{decisionTime(review.cutoff)}</time> · {modes[mode]} · {status}</p>
     <a href={target}>Open reviewed evidence</a>
     <p>These assessments cannot change the forecast. Reviewer agreement does not measure price accuracy.</p>
-    <small>{usage.calls} calls · {usage.tokens} tokens · Cost: {usage.cost ?? "unknown"}
-      {usage.seconds != null && ` · ${usage.seconds} seconds`}</small>
+    <small>{usage.calls} calls · Tokens: {usage.tokens ?? "unknown"} · Cost: {usage.cost ?? "unknown"}
+      {" · "}Provider time: {usage.latency_ms} ms</small>
     {(Object.keys(names) as (keyof typeof names)[]).map(key => {
       const arm = arms[key];
       if (!arm) return null;

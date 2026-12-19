@@ -38,7 +38,7 @@ def install(router: APIRouter, journal):
     @router.get("/forecast/{identity}")
     @router.post("/forecast/{identity}/replay")
     def read(identity: UUID):
-        saved = lab.read(str(identity))
+        saved = lab.read(str(identity), report_only=True)
         if saved["action"] in ("resolve","correct"):
             # Settlement sources stay operator-only. Expose the scored cohort
             # as a read-only report without disclosing the submitted export.
@@ -56,7 +56,7 @@ def install(router: APIRouter, journal):
         except (ValidationError, KeyError, ValueError, AttributeError, TypeError):
             raise HTTPException(422,"Check the forecast fields.") from None
         try:
-            return lab.submit(draft,digest,key) if submit else lab.preview(draft)
+            return lab.submit(draft, digest, key, report_only=True) if submit else lab.preview(draft)
         except (ValueError, OSError):
             raise HTTPException(409,"Review the dates, dataset and experiment status again.") from None
 

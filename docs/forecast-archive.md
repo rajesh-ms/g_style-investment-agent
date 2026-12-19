@@ -5,6 +5,11 @@ local snapshot. For `mode="as_of"` use `version=1`, `reviewed=True`,
 `basis="as_traded"`, `name`, `sources`, `rows` and separate `outcomes`.
 An opaque locator and a plausible hash alone are **not** price evidence.
 
+In every mode, each signal date (`cut`) allows at most one row per symbol
+and one per stable instrument, including abstentions. Use `instrument` to
+track a symbol change across dates. It must be a nonempty string with no
+surrounding whitespace. Only an omitted `instrument` defaults to `symbol`.
+
 ## Receipt contract
 
 Use the [signals v1](forecast-signals.md) observation fields for **each**
@@ -55,8 +60,11 @@ the future. Outcomes use their separate retrieval boundary. Multiple
 decision times can share sources. See the signal guide for event keys,
 pre-release consensus and guidance for future target periods.
 
-In `reconstruction`, signal receipts and ancestors still need valid
-permissions and hashes on every read. Ordinary pilot receipts, historical
+In `reconstruction`, validation checks the permissions and hashes of signal
+receipts and their ancestors, then replays each `signals-v1` claim. The
+feature value and full evidence must match the replay. Only `cash_flow`,
+`eps_ttm` and `risk` may use date-only filing dates strictly before `cut`;
+retrieval still requires a timestamp. Ordinary pilot evidence, historical
 fallbacks and unknown outcome timestamps keep their original contract.
 Reconstruction does not gain as-of status.
 

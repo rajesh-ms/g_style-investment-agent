@@ -8,7 +8,16 @@ from uuid import uuid4
 
 from ..journal import IntegrityError, SubmissionConflict, canonical
 from ..studies import fingerprint
-from . import archive, dates, example, experiment, ledger, metrics, models, review, shadow
+from . import archive, dates, example, experiment, ledger, metrics, models, report, review, shadow
+
+
+_SETTLEMENTS = {"intake", "resolve", "correct"}
+_FORECASTS = {"run", "holdout", "shadow", "resolve", "correct"}
+_REPORTS = _FORECASTS | {"review"}
+
+
+def _is_report(record):
+    return record["action"] in _REPORTS and record["status"] in {"completed", "failed", "interrupted"}
 
 
 class Lab:
@@ -67,26 +76,26 @@ class Lab:
         records = [dict(id=r["id"], action=r["action"], status=r["status"],
                         created_at=r["created_at"],dataset_id=r["dataset_id"])
                    for r in reversed(self.ledger.records().values())
-                   if r["action"] in ("run","review","shadow","holdout","resolve","correct") and r["status"] != "running"]
+                   if _is_report(r)]
         return dict(datasets=datasets, records=records, progress=list(self.progress.values()))
 
     def _review_input(self, draft):
         parent = self.read(draft["parent_id"])
-        if parent["action"] not in ("run", "holdout", "shadow", "resolve", "correct") or parent["status"] != "completed":
+        if parent["action"] not in _FORECASTS or parent["status"] != "completed":
             raise ValueError("Select a completed forecast.")
-        key = draft["symbol"], draft["cut"]
-        if not any((r["symbol"],r["cut"]) == key for r in parent["result"]["cases"]):
+        key = experiment.case_key(draft)
+        if not any(experiment.case_key(r) == key for r in parent["result"]["cases"]):
             raise ValueError("Wrong review parent.")
         data = self.data(parent["dataset_id"])
-        row = next(r for r in data["rows"] if (r["symbol"],r["cut"]) == key)
+        row = next(r for r in data["rows"] if experiment.case_key(r) == key)
         return parent, data, row
 
     def _prepare(self, draft):
         action = draft["action"]
         outbound, peer, parent_digest = None, None, None
-        if action not in {"review","run","reserve","holdout","reject","shadow","intake","resolve","correct"}:
+        if action not in _REPORTS | {"reserve", "reject", "intake"}:
             raise ValueError("Unknown experiment action.")
-        if action in ("intake","resolve","correct"):
+        if action in _SETTLEMENTS:
             parent = self.read(draft["parent_id"])
             expected = "resolve" if action == "correct" else "shadow"
             if parent["status"] != "completed" or parent["action"] != expected:
@@ -119,8 +128,12 @@ class Lab:
         }[mode]
         if outbound:
             warning += " Confirming sends the displayed factors through Copilot, potentially off-device."
-        coverage = Counter(k for r in rows if not r["reason"] for k,v in r.get("features",{}).items()
-                           if v is not None)
+        coverage = Counter()
+        for row in rows:
+            for feature in row.get("signal_gaps", {}):
+                coverage.setdefault(feature, 0)
+            for feature, value in row.get("features", {}).items():
+                coverage[feature] += int(not row["reason"] and value is not None)
         preview = dict(mode=mode,cutoffs=[dates.window(c)["cutoff"] for c in cuts],
                        rows=len(rows),gaps=sum(bool(r["reason"]) for r in rows),
                        feature_coverage=dict(coverage),
@@ -133,7 +146,7 @@ class Lab:
         spec["space"] = _space(data)
         if action == "shadow":
             spec["cohort"] = "simulated" if self.simulated else "forward"
-        if action in ("intake","resolve"):
+        if action in ("intake", "resolve"):
             spec["intakes"] = _intakes(self.ledger.records(),draft["parent_id"])
             preview["intakes"] = len(spec["intakes"])
         preview["preview_digest"] = fingerprint([spec,preview])
@@ -148,11 +161,15 @@ class Lab:
             self.ledger.finish(identity,{"reason":"Interrupted. Review a new submission."},"interrupted")
         return self.read(identity)
 
-    def _settle(self, spec, rows, now):
+    def _settle(self, spec, rows, now, data):
         parent = self.ledger.read(spec["parent_id"])
         cohort = parent["result"]["cohort"]
-        if cohort == "forward" and self.simulated:
-            raise ValueError("Use the original clock environment.")
+        instruments = None
+        if cohort == "forward":
+            if self.simulated:
+                raise ValueError("Use the original clock environment.")
+            instruments = {row["symbol"]: row.get("instrument", row["symbol"])
+                           for row in data["rows"] if row["cut"] == rows[0]["cut"]}
         admitted = []
         for identity,digest in spec.get("intakes",{}).items():
             record = self.ledger.read(identity)
@@ -160,15 +177,10 @@ class Lab:
                     or record["status"] != "completed" or record["action"] != "intake"):
                 raise IntegrityError
             quotes = record["request"]["observations"]
-            shadow.intake(rows,quotes,datetime.fromisoformat(record["created_at"]))
+            shadow.intake(rows, quotes, datetime.fromisoformat(record["created_at"]), instruments=instruments)
             admitted.extend(quotes)
-        if cohort == "forward":
-            for obs in [*admitted,*spec["observations"]]:
-                if obs.get("reviewed") is not True or not obs.get("locator") or not obs.get("sha256"):
-                    raise ValueError("A reviewed source is required.")
-                archive.check_source(obs, now)
         if spec["action"] == "intake":
-            shadow.intake(rows,spec["observations"],now)
+            shadow.intake(rows, spec["observations"], now, instruments=instruments)
             if {q["symbol"] for q in admitted} & {q["symbol"] for q in spec["observations"]}:
                 raise ValueError("Observation already admitted.")
             return {"count":len(spec["observations"]),"cohort":cohort,"parent_digest":parent["digest"]}
@@ -177,20 +189,21 @@ class Lab:
             if not any(r["status"] == "resolved" for r in rows):
                 raise ValueError("No settled scores.")
             rows = [{**r, "status":"pending", "actual":None} if r["status"] == "resolved" else r for r in rows]
-        revised = shadow.resolve(rows, spec["observations"], now,admitted=admitted,correction=correction)
+        revised = shadow.resolve(rows, spec["observations"], now, admitted=admitted,
+                                 correction=correction, instruments=instruments)
         if correction and all(a["actual"]==b["actual"] for a,b in zip(revised,parent["result"]["cases"])):
             raise ValueError("No change in closing prices.")
         return dict(cohort=cohort,cases=revised,summary=experiment.score(revised),
                     manifest=models.manifest(),parent_digest=parent["digest"])
 
-    def submit(self, draft, digest, identity):
+    def submit(self, draft, digest, identity, *, report_only=False):
         with self.locks[hash(identity)%len(self.locks)], self.ledger.writer(identity):
             previous = self.ledger.records().get(identity)
             if previous:
                 req = previous["request"]
-                if req["draft"] != draft or req["preview_digest"] != digest:
+                if req.get("draft") != draft or req.get("preview_digest") != digest:
                     raise SubmissionConflict
-                return self.read(identity)
+                return self.read(identity, report_only=report_only)
             preview, spec, data, rows = self._prepare(draft)
             if digest != preview["preview_digest"]:
                 raise SubmissionConflict
@@ -204,18 +217,10 @@ class Lab:
                     raise ValueError("Reserve a terminal interval.")
             guard = None
             finish_guard = None
-            if action in ("intake","resolve","correct"):
+            if action in _SETTLEMENTS:
                 def guard(entries, now):
-                    if any(e["request"].get("parent_id")==spec["parent_id"] and
-                           ((e["action"] in ("intake","resolve","correct") and e["status"]=="running")
-                            or (e["action"] in ("resolve","correct") and e["status"]=="completed"))
-                           for e in entries.values()):
-                        raise ValueError("Cohort already submitted.")
-                    if action != "correct" and _intakes(entries,spec["parent_id"]) != spec["intakes"]:
-                        raise SubmissionConflict
-                    if entries[spec["parent_id"]]["digest"] != spec["parent_digest"]:
-                        raise SubmissionConflict
-            if action == "shadow":
+                    _check_settlement(entries, spec)
+            elif action == "shadow":
                 if len(spec["cuts"]) != 1:
                     raise ValueError("Register one signal cohort.")
                 def guard(entries, now):
@@ -235,7 +240,7 @@ class Lab:
                 def finish_guard(entries, now):
                     shadow.eligible(data,spec["cuts"][0],now,simulated=self.simulated)
             if not self.ledger.begin(identity,spec,check=guard):
-                return self.read(identity)
+                return self.read(identity, report_only=report_only)
             def progress(done,total):
                 self.progress[identity] = dict(id=identity,status="running",done=done,total=total)
             start = monotonic()
@@ -243,9 +248,9 @@ class Lab:
             try:
                 if action == "review":
                     result = review.run(rows[0],spec["mode"],spec["review_digest"])
-                elif action in ("intake","resolve","correct"):
+                elif action in _SETTLEMENTS:
                     when = datetime.fromisoformat(self.ledger.read(identity)["created_at"])
-                    result = self._settle(spec,rows,when)
+                    result = self._settle(spec, rows, when, data)
                 elif action == "reserve":
                     result = {"locked":True}
                 elif action == "reject":
@@ -266,10 +271,12 @@ class Lab:
                 raise
             finally:
                 self.progress.pop(identity,None)
-            return self.read(identity)
+            return self.read(identity, report_only=report_only)
 
-    def read(self, identity):
+    def read(self, identity, *, report_only=False):
         record = self.ledger.read(identity)
+        if report_only and not _is_report(record):
+            raise LookupError(identity)
         spec = record["request"]
         if record["status"] != "completed":
             return {**record,"mode":"unavailable","request":spec.get("draft",spec)}
@@ -287,32 +294,48 @@ class Lab:
                 review.verify(row,result)
             except ValueError as exc:
                 raise IntegrityError from exc
-        elif record["action"] == "intake":
+            if report_only:
+                record["cutoff"] = dates.window(spec["cut"])["cutoff"]
+        elif record["action"] in _SETTLEMENTS:
             parent = self.read(spec["parent_id"])
-            if self._settle(spec,parent["result"]["cases"],datetime.fromisoformat(record["created_at"])) != result:
+            if parent["digest"] != spec["parent_digest"]:
                 raise IntegrityError
-        elif record["action"] in ("run","holdout","shadow","resolve","correct"):
+            received = datetime.fromisoformat(record["created_at"])
+            if self._settle(spec, parent["result"]["cases"], received, data) != result:
+                raise IntegrityError
+        elif record["action"] in _FORECASTS:
             cases = result["cases"]
-            if record["action"] in ("resolve","correct"):
-                parent = self.read(spec["parent_id"])
-                if parent["digest"] != spec["parent_digest"]:
-                    raise IntegrityError
-                if self._settle(spec,parent["result"]["cases"],datetime.fromisoformat(record["created_at"])) != result:
-                    raise IntegrityError
             if (result["manifest"] != models.manifest() or metrics.summarize(cases) != result["summary"]
                     or any(c["errors"] != {m:metrics.errors(c,m) for m in c["predictions"]} for c in cases)):
                 raise IntegrityError
+        if report_only and record["action"] in _FORECASTS:
+            report.annotate(result["cases"], data)
         return {**record,"request":spec["draft"],"mode":result.get("cohort",data["mode"])}
 
     def reproduce(self, identity):
         stored = self.read(identity)
         if stored["action"] not in ("run","holdout","shadow") or stored["status"] != "completed":
             raise ValueError("Only a complete forecast can be refitted.")
-        fresh = experiment.evaluate(self.data(stored["dataset_id"]),stored["request"]["cuts"],
-                                    holdout=stored["action"]=="holdout")
+        # Early v1 receipts ignored notes even when the source export contained them.
+        annotated = any("attributions" in case for case in stored["result"]["cases"])
+        fresh = experiment.evaluate(self.data(stored["dataset_id"]), stored["request"]["cuts"],
+                                    holdout=stored["action"] == "holdout", include_attributions=annotated)
         if any(fingerprint(value) != fingerprint(stored["result"][key]) for key,value in fresh.items()):
             raise IntegrityError
         return {"id":identity,"matched":True}
+
+
+def _check_settlement(entries, spec):
+    parent_id = spec["parent_id"]
+    for entry in entries.values():
+        if entry["action"] not in _SETTLEMENTS or entry["request"]["parent_id"] != parent_id:
+            continue
+        if entry["status"] == "running" or (entry["status"] == "completed" and entry["action"] != "intake"):
+            raise ValueError("Cohort already submitted.")
+    if spec["action"] != "correct" and _intakes(entries, parent_id) != spec["intakes"]:
+        raise SubmissionConflict
+    if entries[parent_id]["digest"] != spec["parent_digest"]:
+        raise SubmissionConflict
 
 
 def _intakes(entries, parent_id):

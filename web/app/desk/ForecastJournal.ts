@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { request } from "../research";
 import {
-  completed, endpoint, link, read, route, Unverified, verify,
+  completed, defaultRun, endpoint, link, read, route, Unverified, verify,
   type Catalog, type Draft, type Preview, type Progress, type RunDraft, type Saved,
 } from "./ForecastData";
 
@@ -30,7 +30,7 @@ export function useForecastJournal() {
           const data = list.value;
           setCatalog(data);
           const first = data.datasets.find(d => d.id === "example") ?? data.datasets[0];
-          if (first) setSelection({ action: "run", dataset_id: first.id, cuts: first.cuts.slice(-8) });
+          if (first) setSelection(defaultRun(first));
         } else setError("Could not load the forecast catalog. Check the local server and reload.");
         if (record.status === "rejected") setError(invalid);
         else if (record.value) {

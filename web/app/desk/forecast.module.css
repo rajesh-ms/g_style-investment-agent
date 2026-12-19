@@ -54,6 +54,7 @@
 .desk thead th { position: sticky; top: 0; color: var(--subtle); z-index: 2; }
 .desk th:first-child { text-align: left; position: sticky; left: 0; z-index: 1; }
 .desk thead th:first-child { z-index: 3; }
+.desk .observed { max-width: 8rem; white-space: normal; font-weight: 400; }
 .desk [aria-current="true"] > * { background: var(--wash); font-weight: 600; }
 .desk .evidence { white-space: normal; text-align: left; table-layout: fixed; min-width: 480px; }
 .evidence th:first-child { width: 26%; }

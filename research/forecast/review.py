@@ -82,18 +82,12 @@ def _ask(request, deadline):
         outcome = "selected" if _valid(answer, request) else "invalid"
     except (InterruptedError, KeyboardInterrupt):
         outcome = "interrupted"
-    except TimeoutError:
+    except (TimeoutError, provider.ProviderTimeout):
         outcome = "deadline"
-    except provider.ProviderError as exc:
-        # The fixed bridge distinguishes malformed selections from outages by message.
-        if str(exc) in {"Invalid provider arguments.", "Invalid provider tool call.",
-                        "Invalid provider JSON.", "Duplicate provider fields.",
-                        "Expected exactly one tool call.", "Expected a provider object."}:
-            outcome = "invalid"
-        elif str(exc) == "Provider timed out.":
-            outcome = "deadline"
-        else:
-            outcome = "provider_failure"
+    except provider.MalformedToolOutput:
+        outcome = "invalid"
+    except provider.ProviderError:
+        outcome = "provider_failure"
     end = monotonic()
     if end >= deadline:
         outcome = "deadline"

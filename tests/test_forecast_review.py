@@ -209,8 +209,10 @@ def test_expired_deadline(row, monkeypatch, before):
 @pytest.mark.parametrize("error,reason", [
     (InterruptedError("private"), "interrupted"),
     (provider.ProviderError("private"), "provider_failure"),
-    (provider.ProviderError("Invalid provider arguments."), "repair_limit"),
-    (provider.ProviderError("Provider timed out."), "deadline"),
+    (provider.ProviderError("Invalid provider arguments."), "provider_failure"),
+    (provider.ProviderError("Provider timed out."), "provider_failure"),
+    (provider.MalformedToolOutput("private"), "repair_limit"),
+    (provider.ProviderTimeout("private"), "deadline"),
 ])
 def test_interruption_preserves_seals(row, monkeypatch, error, reason):
     def bridge(question, **kwargs):

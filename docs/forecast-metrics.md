@@ -24,8 +24,10 @@ from 100 to 80 with a forecast of 90 the errors are +10, +0.125 and +0.10.
 `attempted` equals `scored + missing + pending + failed + expired + abstained`.
 `reasons[status][reason]` counts exclusions. The case status takes precedence
 over late labels. Resolved rows need positive finite starting and actual closes.
-An absent model or invalid point is a failure; an explicit null point is an
-abstention. A valid point with calibration withheld still scores. `coverage`
+An absent model, invalid point or numerical failure is a failure. A failed
+fit and its dependent arms carry `failed: true`. A null point without that
+flag remains an abstention, including in older receipts. A valid point with
+calibration withheld still scores. `coverage`
 is scored / attempted, including pending attempts in the denominator. Model IDs
 come from the union of predictions across dates. If a nonempty cohort has no
 predictions at all, show the four mandatory controls; additional arm IDs
@@ -82,8 +84,9 @@ hypotheses and date count, never release or trading authority (ADR 0001).
 ## Learning links
 
 `counts[id][cause]` counts nonzero signed misses. Optional case metadata
-`attributions[id] = {"cause":"timing","reference":"audit-7"}` is for a
-separately documented finding only. Supported causes are `missing_evidence`,
+`attributions[id] = {"cause":"timing","reference":"audit-7"}` belongs on the
+matching **outcome** record. Use a model ID and a separate documented finding.
+The experiment joins it only after predicting. Supported causes are `missing_evidence`,
 `incorrect_evidence`, `timing`, `model`, `review`, `execution` and `unresolved`.
 Unknown or unreferenced causes stay unresolved. No cause follows from an
 error's size or sign.

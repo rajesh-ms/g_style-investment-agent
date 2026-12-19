@@ -194,11 +194,15 @@ def test_cold_start_and_ineligible_rows_keep_every_arm_visible():
 
 def test_unrepresentable_price_does_not_invalidate_other_outputs():
     history = [dict(c, predictions={"flat": {"point": 100}}) for c in settled()]
-    row, = predict([observation(.5)], [signal(1.6e308)], history)
+    row, normal = predict([observation(.5)], [signal(1.6e308), signal()], history)
     assert row["combined"]["point"] is None and row["combined"]["reason"]
+    assert row["combined"].get("failed") is True
+    assert normal["combined"]["point"] == pytest.approx(135)
+    assert "failed" not in normal["combined"]
     assert row["flat"]["point"] == 1.6e308
     assert row["flat"]["probability"] == .4
     assert row["flat"]["bull"] is None and row["flat"]["reason"]
+    assert "failed" not in row["flat"]
     json.dumps(row, allow_nan=False)
 
 
@@ -212,7 +216,22 @@ def test_solver_failure_withholds_dependent_arms_but_preserves_independent_point
     row, = predict([observation(.1)], [signal()], settled())
     assert row["flat"]["point"] == 100
     assert row["tree"]["point"] == pytest.approx(110)
-    for name in ("technical", "sec", "combined", "expanded", "corrected", "blend"):
+    failed = {"technical", "sec", "combined", "expanded", "corrected", "blend"}
+    assert {name for name, result in row.items() if result.get("failed") is True} == failed
+    for name in failed:
         assert row[name]["point"] is None and row[name]["reason"]
         assert row[name]["direction"] is row[name]["probability_call"] is None
+    assert row["ar"]["point"] is None and "failed" not in row["ar"]
     json.dumps(row, allow_nan=False)
+
+
+def test_nonfinite_solver_output_is_not_missing_lag_history(monkeypatch):
+    import numpy as np
+
+    monkeypatch.setattr(np.linalg, "solve", lambda a, b: np.full_like(b, np.nan))
+    lags = dict(lag1=1, lag2=0, lag3=0, lag4=0)
+    train = [observation(y, **lags) for y in (.1, -.1)]
+    row, = predict(train, [signal(**lags)], settled())
+    for name in ("ar", "blend", "combined", "corrected"):
+        assert row[name]["point"] is None and row[name].get("failed") is True
+    assert row["tree"]["point"] == 100

@@ -5,7 +5,9 @@ from decimal import Decimal, InvalidOperation
 
 from ..market_calendar import close, day
 from ..market_review import instant
+from ..studies import fingerprint
 from .dates import window
+from .evidence import check_source
 
 
 def eligible(data: dict, cut: str, now: datetime, *, simulated=False) -> str:
@@ -21,7 +23,15 @@ def eligible(data: dict, cut: str, now: datetime, *, simulated=False) -> str:
     return "simulated" if simulated else "forward"
 
 
-def _mark(observation, end, now):
+def _mark(observation, end, now, instruments):
+    if instruments is not None:
+        instrument = instruments.get(observation["symbol"])
+        if not instrument or observation.get("instrument") != instrument:
+            raise ValueError("Settlement does not match the registered instrument.")
+        terms = {key: value for key, value in observation.items() if key != "sha256"}
+        if observation.get("reviewed") is not True or fingerprint(terms) != observation.get("sha256"):
+            raise ValueError("Expected a reviewed settlement receipt matching the submitted terms.")
+        check_source(observation, now)
     if (observation["session"] != end or observation["basis"] != "as_traded"
             or not observation["source"] or not close(day(end)) <= instant(observation["available_at"]) <= now):
         raise ValueError("Wrong price session, units or availability.")
@@ -37,7 +47,7 @@ def _mark(observation, end, now):
         raise ValueError("Invalid settlement price.") from exc
 
 
-def intake(cases, observations, now):
+def intake(cases, observations, now, *, instruments=None):
     dates = window(cases[0]["cut"])
     if not close(day(dates["end"])) <= now <= instant(dates["deadline"]):
         raise ValueError("Evidence intake is closed.")
@@ -46,11 +56,11 @@ def intake(cases, observations, now):
     if not ids or not ids <= pending or len(ids) != len(observations):
         raise ValueError("Expected distinct pending symbols.")
     for observation in observations:
-        _mark(observation, dates["end"], now)
+        _mark(observation, dates["end"], now, instruments)
 
 
 def resolve(cases: list[dict], observations: list[dict], now: datetime, *,
-            admitted=(), correction=False) -> list[dict]:
+            admitted=(), correction=False, instruments=None) -> list[dict]:
     dates = window(cases[0]["cut"])
     if now < close(day(dates["end"])):
         raise ValueError("Target session still open.")
@@ -69,7 +79,7 @@ def resolve(cases: list[dict], observations: list[dict], now: datetime, *,
             results.append(dict(case, status="expired", reason="Evidence deadline missed"))
         else:
             quote = quotes[case["symbol"]]
-            value = _mark(quote, case["end"], now)
+            value = _mark(quote, case["end"], now, instruments)
             results.append(dict(case, actual=value, available_at=quote["available_at"],
                                 status="resolved" if value else "abstained",
                                 reason=None if value else "Unresolved corporate action"))

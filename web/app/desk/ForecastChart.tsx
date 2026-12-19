@@ -1,10 +1,17 @@
 import { useState } from "react";
-import { cohort, pct, signed, usd, type Case } from "./ForecastData";
+import { cohort, decisionTime, pct, signed, usd, type Case } from "./ForecastData";
 import { ScrollRegion, Table } from "./ForecastTable";
 import styles from "./forecast.module.css";
 
 type Props = { rows: Case[]; selected: Case; model: string };
 const calls = { up: "Up", down: "Down", flat: "Flat" };
+
+function fallbackDate(row: Case) {
+  const dates = [];
+  if (row.observed_cut && row.observed_cut !== row.cut) dates.push(`Start observed ${row.observed_cut}`);
+  if (row.observed_end && row.observed_end !== row.end) dates.push(`Close observed ${row.observed_end}`);
+  return dates.join(" · ");
+}
 
 function Plot({ rows, selected, model }: Props) {
   const [available, setAvailable] = useState(0);
@@ -61,11 +68,14 @@ function Selected({ selected: row, model }: Props) {
   const error = row.errors?.[model];
   const point = estimate?.point;
   const probability = estimate?.probability;
+  const fallback = fallbackDate(row);
   return <section aria-label="Selected forecast" className={styles.division}>
     <div className="row">
-      <h3>{row.symbol} · <time>{row.cut}</time> to <time>{row.end}</time></h3>
+      <h3>{row.symbol} · <time dateTime={row.cutoff}>{decisionTime(row.cutoff)}</time> to <time>{row.end}</time></h3>
       <strong>{row.cohort && `${cohort(row.cohort)} · `}{row.status}</strong>
     </div>
+    {fallback && <p>{fallback}. {row.challenger_reason}. Compatibility controls only;
+      excluded from challenger scoring.</p>}
     <dl className={styles.figures}>
       <div><dt>Predicted close</dt><dd>{usd(point)}</dd></div>
       <div><dt>Actual close</dt><dd>{usd(row.actual)}</dd></div>
@@ -105,7 +115,7 @@ export function ForecastChart(props: Props) {
         <thead><tr>{["Target", "Predicted", "Actual", "Miss", "P(up)", "Status"].map(k =>
           <th key={k} scope="col">{k}</th>)}</tr></thead>
         <tbody>{rows.map(row => <tr key={row.cut} aria-current={row === selected ? "true" : undefined}>
-          <th scope="row">{row.end}</th>
+          <th scope="row">{row.end}{fallbackDate(row) && <small className={styles.observed}>{fallbackDate(row)}</small>}</th>
           <td>{usd(row.predictions[model]?.point)}</td><td>{usd(row.actual)}</td>
           <td>{signed(row.errors?.[model]?.dollars, usd)}</td><td>{pct(row.predictions[model]?.probability)}</td>
           <td>{row.status}</td>

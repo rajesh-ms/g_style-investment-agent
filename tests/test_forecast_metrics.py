@@ -60,6 +60,35 @@ def test_statuses_partition_all_attempts_for_each_model_and_cut():
     assert report["periods"]["2025-03-18"]["flat"]["scored"] == 1
 
 
+def test_fit_failures_score_separately_from_unmarked_v1_abstentions(monkeypatch):
+    import numpy as np
+
+    from research.forecast.metrics import summarize
+    from research.forecast.models import predict
+
+    def singular(*args):
+        raise np.linalg.LinAlgError("Singular matrix")
+
+    monkeypatch.setattr(np.linalg, "solve", singular)
+    train = [dict(end="2024-12-31", features={}, y=.1)]
+    forecasts, = predict(train, [dict(cut="2025-03-18", price=100, features={})], [])
+    legacy = {"combined": prediction(None, reason="Numerical fit failed")}
+    report = summarize([
+        case(predictions=forecasts),
+        case("BETA", predictions=legacy),
+        case("GAMMA", predictions=forecasts, status="pending", actual=None),
+    ])
+    for scores in (report["models"], report["periods"]["2025-03-18"]):
+        combined = scores["combined"]
+        assert combined["reasons"]["failed"] == {"Numerical fit failed": 1}
+        assert combined["reasons"]["abstained"] == {"Numerical fit failed": 1}
+        assert combined["pending"] == 1
+        assert scores["corrected"]["reasons"]["failed"]["Combined fit unavailable"] == 1
+        assert scores["blend"]["reasons"]["failed"]["Blend component unavailable"] == 1
+        assert scores["ar"]["abstained"] == 1
+        assert scores["tree"]["scored"] == 1
+
+
 def test_price_errors_and_strict_hypotheses_ignore_pending_rows():
     from research.forecast.metrics import summarize
 

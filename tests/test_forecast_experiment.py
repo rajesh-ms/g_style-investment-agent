@@ -8,6 +8,20 @@ from research.forecast.example import dataset
 CONTROLS = {"flat", "technical", "sec", "combined"}
 
 
+def test_documented_miss_is_joined_after_prediction_and_only_for_its_model():
+    from research.forecast.experiment import evaluate
+
+    data = dataset()
+    outcome = data["outcomes"][0]
+    before = evaluate(data, [outcome["cut"]])
+    outcome["attributions"] = {"flat": {"cause": "timing", "reference": "audit-7"}}
+    result = evaluate(data, [outcome["cut"]])
+    assert result["cases"][0]["predictions"] == before["cases"][0]["predictions"]
+    learning = result["summary"]["learning"]
+    assert learning["counts"]["flat"]["timing"] == 1
+    assert any(item["reference"] == "audit-7" for item in learning["exemplars"])
+
+
 def test_fallback_target_marks_case_without_changing_predictions_before_settlement():
     from research.forecast.experiment import evaluate
 

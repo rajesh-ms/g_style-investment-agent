@@ -4,7 +4,10 @@ Open `/?tool=forecast` after following the [local setup](../README.md).
 Choose **Fictional quarterly rehearsal**, check the signal dates, **Preview
 run** and **Confirm run**. Select a stock, model and quarter. Check the
 starting and actual close, signed miss and the uncertainty in
-the bear/base/bull range. A pending result has no actual or error. Inspect
+the bear/base/bull range. A pending result has no actual or error. A fallback
+close shows its observation date and is excluded from challenger scoring.
+The preview counts usable rows for each input, including zero when the
+entire selection lacks a requested signal. Inspect
 the downside and calibration tables and **Source evidence**. Open a local
 review to compare the original, opposing and challenged views. A saved URL
 contains only a local receipt ID. Verification does not fit or contact a model.
@@ -100,9 +103,15 @@ are operator decisions.
 For each settlement supply `symbol`, target `session`, `basis: "as_traded"`,
 `close` in positive USD, `action` (`none`, `split`, or unresolved action),
 `split` (one or the cumulative new/old ratio), `available_at` in UTC
-and a `source` ID. Unresolved actions abstain. Forward intake also requires
-the reviewed source, reuse rights, version, locator and digest. There is
-no background scheduler or automatic registration.
+and a `source` ID. Unresolved actions abstain. For forward intake, resolution
+and correction, include the registered `instrument` (the symbol when the
+registration has no separate instrument), `version`, `locator` and the true
+flags `reviewed`, `use` and `retain`. Set `sha256` to
+`research.studies.fingerprint(quote)` on the complete quote **before** adding
+`sha256`. Recompute it for a correction. This checks the submitted terms,
+including the split ratio, not the publisher's authenticity. Unbound forward
+quotes do not qualify. The browser shows the scored group, not the submitted
+intake records. There is no background scheduler or automatic registration.
 
 ## How to judge the experiment
 

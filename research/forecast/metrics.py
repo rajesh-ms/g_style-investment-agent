@@ -4,8 +4,9 @@ from collections import Counter, defaultdict
 from math import isfinite, sqrt
 from statistics import fmean, median, stdev
 
+from .models import CONTROLS
+
 _UNSCORED = ("missing", "pending", "failed", "expired", "abstained")
-_CONTROLS = ("flat", "technical", "sec", "combined")
 
 
 def _price(value):
@@ -15,7 +16,7 @@ def _price(value):
 def _status(case, model):
     if case["status"] != "resolved":
         return case["status"], case["reason"] or case["status"]
-    if model not in _CONTROLS and case.get("challenger_eligible") is False:
+    if model not in CONTROLS and case.get("challenger_eligible") is False:
         return "missing", case.get("challenger_reason") or "Missing scheduled close"
     if not _price(case["price"]) or not _price(case["actual"]):
         return "missing", "missing or invalid close"
@@ -23,7 +24,9 @@ def _status(case, model):
     if not result:
         return "failed", "missing prediction"
     if result["point"] is None:
-        return "abstained", result["reason"] or "point withheld"
+        # Unmarked v1 receipts retain their original score, regardless of reason text.
+        status = "failed" if result.get("failed") is True else "abstained"
+        return status, result["reason"] or "point withheld"
     if not _price(result["point"]):
         return "failed", "invalid point"
     return "scored", None
@@ -218,7 +221,7 @@ def _matched(periods, conditions, model, control):
 
 
 def _promising(model, matched, scores):
-    if model in _CONTROLS or "combined" not in scores:
+    if model in CONTROLS or "combined" not in scores:
         return False
     flat, combined = matched["flat"], matched["combined"]
     candidate, previous = combined["model"], combined["control"]
@@ -281,7 +284,7 @@ def summarize(cases: list[dict]) -> dict:
     """Report full-universe scores for every observed model ID."""
     models = sorted({model for case in cases for model in case["predictions"]})
     if cases and not models:
-        models = list(_CONTROLS)
+        models = list(CONTROLS)
     periods = defaultdict(list)
     for case in cases:
         periods[case["cut"]].append(case)

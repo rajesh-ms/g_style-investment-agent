@@ -3,6 +3,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from research.forecast import example
+from research.forecast.shadow import intake, resolve
+from research.studies import fingerprint
 
 
 def test_next_open_is_exclusive_and_backdating_refused():
@@ -21,7 +23,6 @@ def test_next_open_is_exclusive_and_backdating_refused():
 
 
 def test_shadow_split_abstention_and_late_expiry():
-    from research.forecast.shadow import resolve
     cut = "2026-12-18"
     cases = [dict(cut=cut, end="2027-03-31", symbol=s, price=100, status="pending",
                   actual=None, predictions={}, reason=None) for s in ["AAA","BBB","CCC"]]
@@ -38,6 +39,24 @@ def test_shadow_split_abstention_and_late_expiry():
     assert {r["status"] for r in resolve(cases, [], expiry+timedelta(seconds=1))} == {"expired"}
     with pytest.raises(ValueError):
         resolve(cases, [actual], expiry+timedelta(seconds=1))
+
+
+@pytest.mark.parametrize("operation", [intake, resolve])
+def test_forward_quote_is_bound_to_registered_instrument_and_terms(operation):
+    now = datetime.fromisoformat("2027-04-01T10:00:00Z")
+    cases = [dict(symbol="DEMO", cut="2026-12-18", end="2027-03-31", status="pending")]
+    quote = dict(symbol="DEMO", instrument="issuer-A", close="55", split="2",
+                 available_at="2027-03-31T21:00:00Z", session="2027-03-31",
+                 basis="as_traded", action="split", source="practice", version="1",
+                 reviewed=True, use=True, retain=True, locator="practice/close")
+    receipt = dict(quote, sha256=fingerprint(quote))
+    other = dict(quote, instrument="issuer-B")
+    registered = {"DEMO": "issuer-A"}
+    operation(cases, [receipt], now, instruments=registered)
+    for invalid in (dict(other, sha256=fingerprint(other)), dict(receipt, close="85"),
+                    dict(receipt, split="3"), dict(receipt, instrument=None)):
+        with pytest.raises(ValueError):
+            operation(cases, [invalid], now, instruments=registered)
 
 
 def test_confirm_full_cohort_and_preserve_prior_score(tmp_path):

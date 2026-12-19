@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { cohort, link, utc, type Case, type Evidence, type ReviewDraft, type Run } from "./ForecastData";
+import { cohort, decisionTime, link, utc, type Case, type Evidence, type ReviewDraft, type Run } from "./ForecastData";
 import { ForecastChart } from "./ForecastChart";
 import { ForecastLearning } from "./ForecastLearning";
 import { ForecastScores } from "./ForecastScores";
@@ -8,11 +8,10 @@ import { modes } from "./ForecastReview";
 import styles from "./forecast.module.css";
 
 function Source({ entry }: { entry: Evidence }) {
-  const url = entry.url ?? entry.source;
-  const external = /^https?:\/\//i.test(url);
+  const url = [entry.url, entry.locator, entry.source].find(value => value && /^https?:\/\//i.test(value));
   return <>
-    {external ? <a href={url} rel="noreferrer" target="_blank">{entry.source}</a> : entry.source}
-    {entry.locator && ` · ${entry.locator}`}
+    <code>{url ? <a href={url} rel="noreferrer" target="_blank">{entry.source}</a> : entry.source}</code>
+    {entry.locator && entry.locator !== url && <code> · {entry.locator}</code>}
     {entry.available_at && <small>Available {utc(entry.available_at)}</small>}
     <details>
       <summary>Source record</summary>
@@ -28,7 +27,7 @@ function Sources({ row, open }: { row: Case; open: boolean }) {
   }, [open]);
   return <details id="evidence" open={open} className={styles.division}>
     <summary ref={heading}>Source evidence</summary>
-    <p>{row.symbol} · {row.cut} at 22:00 UTC</p>
+    <p>{row.symbol} · {decisionTime(row.cutoff)}</p>
     {row.evidence.length ? <ScrollRegion name="Evidence by input">
       <table aria-label="Source evidence" className={styles.evidence}>
         <thead><tr>{["Input", "Value", "Source and locator"].map(name =>

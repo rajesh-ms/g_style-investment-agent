@@ -1,6 +1,6 @@
 "use client";
 
-import { cohort, completed, focus, link, route, utc, type RunDraft } from "./ForecastData";
+import { cohort, completed, defaultRun, focus, link, route, utc } from "./ForecastData";
 import { useForecastJournal } from "./ForecastJournal";
 import { ForecastRun } from "./ForecastRun";
 import { Table } from "./ForecastTable";
@@ -20,17 +20,16 @@ function RunForm({ journal }: { journal: Journal }) {
   function choose(first: string, last: string) {
     if (dataset) edit({ action: "run", dataset_id: dataset.id, cuts: cuts.filter(c => c >= first && c <= last) });
   }
-  const draft: RunDraft = { action: "run", dataset_id: selection.dataset_id, cuts: selection.cuts };
   return <form className={current ? "answer" : "composer"} onSubmit={event => {
     event.preventDefault();
-    if (!confirmation && dataset && draft.cuts.length) void preview(draft);
+    if (!confirmation && dataset && selection.cuts.length) void preview(selection);
   }}>
     <h2>{current ? "Start another run" : "How far off were the forecasts when prices fell?"}</h2>
     <fieldset disabled={!!busy} className={styles.fields}>
       <label className={styles.full}>Dataset version
         <select value={selection.dataset_id} onChange={e => {
           const next = catalog.datasets.find(d => d.id === e.target.value);
-          if (next) edit({ action: "run", dataset_id: next.id, cuts: next.cuts.slice(-8) });
+          if (next) edit(defaultRun(next));
         }}>
           {!dataset && <option disabled value={selection.dataset_id}>Saved version unavailable</option>}
           {catalog.datasets.map(d => <option key={d.id} value={d.id}>{d.name} · {d.id}</option>)}

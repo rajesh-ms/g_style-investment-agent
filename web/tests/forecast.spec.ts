@@ -128,6 +128,26 @@ test("archived controls stay beside their refits and the selected challenger", a
   await expect(prices).toHaveCount(0);
 });
 
+test("a fallback close is labeled with its observed date and excluded from challenger scoring", async ({ page }) => {
+  const record = await savedRun(page);
+  const row = record.result.cases.find(r => r.symbol === "EXAMPLE-01" && r.cut === "2026-06-18")!;
+  Object.assign(row, {
+    observed_end: "2026-09-29", challenger_reason: "No scheduled target close",
+    evidence: [{ id: "close", label: "Actual close", value: row.actual, source: "demo", locator: "prices/09-29" }],
+  });
+  await page.route(`${endpoint}/${record.id}`, route => route.fulfill({ json: record }));
+  await page.reload();
+  await page.getByLabel("Forecast model").selectOption("expanded");
+  const selected = page.getByRole("region", { name: "Selected forecast" });
+  await expect(selected).toContainText("2026-06-18 22:00 UTC");
+  await expect(selected).toContainText(/2026-09-29.*No scheduled target close/);
+  await expect(selected).toContainText(/excluded from challenger scoring/i);
+  await expect(page.getByRole("table", { name: "Quarterly prices" })).toContainText("2026-09-29");
+  await page.getByText("Source evidence", { exact: true }).press("Enter");
+  const evidence = page.getByRole("table", { name: "Source evidence" });
+  await expect(evidence.getByText(/prices\/09-29/).filter({ visible: true })).toHaveCount(1);
+});
+
 test("preview shows usable rows per feature, including zero, beside the warning and gaps", async ({ page }) => {
   await page.route(`${endpoint}/preview`, route => route.fulfill({ json: {
     preview_digest: "practice", mode: "fictional", cutoffs: ["2026-06-18T22:00:00Z"],
@@ -202,6 +222,7 @@ test("a local challenge preserves dissent and links to the reviewed issuer and q
   await expect(page).not.toHaveURL(saved);
   await page.reload();
   const review = page.getByRole("region", { name: "Evidence review" });
+  await expect(review).toContainText("2026-06-18 22:00 UTC");
   await expect(review).toContainText(/Local rules/i);
   await expect(review).toContainText(/Unresolved dissent/);
   await expect(review).toContainText(/Challenge/);

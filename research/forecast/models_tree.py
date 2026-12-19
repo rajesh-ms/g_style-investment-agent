@@ -39,24 +39,24 @@ def _split(columns, rows, residual):
     return None
 
 
-def boost(matrix, y):
+def boost(matrix, y, *, depth=DEPTH, rounds=ROUNDS, rate=RATE):
     """Fit residual trees and route the held-out batch through the same splits."""
     n = len(y)
     columns = list(_buckets(matrix, n))
     fitted = np.full(len(matrix), y.mean())
     all_rows = np.arange(len(matrix))
 
-    def grow(rows, depth, residual):
+    def grow(rows, level, residual):
         train = rows[rows < n]
-        if depth < DEPTH and len(train) >= 2 * MIN_LEAF and columns:
+        if level < depth and len(train) >= 2 * MIN_LEAF and columns:
             split = _split(columns, train, residual)
             if split is not None:
                 left = split[rows]
-                grow(rows[left], depth + 1, residual)
-                grow(rows[~left], depth + 1, residual)
+                grow(rows[left], level + 1, residual)
+                grow(rows[~left], level + 1, residual)
                 return
-        fitted[rows] += RATE * residual[train].mean()
+        fitted[rows] += rate * residual[train].mean()
 
-    for _ in range(ROUNDS):
+    for _ in range(rounds):
         grow(all_rows, 0, y - fitted[:n])
     return fitted[n:]

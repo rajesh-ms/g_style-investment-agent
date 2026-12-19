@@ -85,6 +85,7 @@ demand level matches the price or none does. Linear extrapolation may imply
 unrealistic demand. The downside label describes the scenario, not a
 guarantee that it lowers value. No result promises a return.
 
-The example exercises a fictional import only. A permitted private export,
-retention rights and documented price availability still need separate
-verification before licensed-source acceptance.
+The example uses fictional prices. A separate [private historical import](workflow-verification.md)
+passed reconciliation, but lacked verified publication times. It is available
+for inspection only. A real valuation needs a permitted feed with verified
+availability at the decision time.

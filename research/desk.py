@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from . import backtest, comparison, followup, lab, learning, market, outcomes, portfolio, setups, valuation
 from .journal import IntegrityError, Journal, SubmissionConflict
 from .studies import StudyBook
+from .forecast import api as forecast
 
 
 def install(app: FastAPI, journal: Journal, reviews: Path, comparison_sets: tuple[str, ...], market_root: Path):
@@ -41,4 +42,5 @@ def install(app: FastAPI, journal: Journal, reviews: Path, comparison_sets: tupl
     outcomes.install(router, book, market_root)
     backtest.install(router, book, market_root)
     learning.install(router, book, market_root)
+    forecast.install(router, journal)
     app.include_router(router)

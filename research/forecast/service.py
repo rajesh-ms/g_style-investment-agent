@@ -1,0 +1,324 @@
+"""Application boundary shared by loopback HTTP and the local operator."""
+
+from collections import Counter
+from datetime import datetime
+from threading import Lock
+from time import monotonic
+from uuid import uuid4
+
+from ..journal import IntegrityError, SubmissionConflict, canonical
+from ..studies import fingerprint
+from . import archive, dates, example, experiment, ledger, metrics, models, review, shadow
+
+
+class Lab:
+    def __init__(self, journal, *, clock=None):
+        self.root = journal.path.parent / "forecast" / journal.path.stem
+        self.ledger = ledger.Ledger(journal, clock=clock)
+        self.simulated = clock is not None
+        self.progress = {}
+        self.locks = [Lock() for _ in range(32)]
+
+    def data(self, key):
+        return example.dataset() if key == "example" else archive.load(self.root, key)
+
+    def ingest(self, data):
+        """Record target exposure even if that dataset is later removed."""
+        archive.validate(data)
+        identity = str(uuid4())
+        entry = dict(action="import",dataset_id=fingerprint(data),space=_space(data),
+                     targets=sorted({o["end"] for o in data["outcomes"]}))
+        with self.ledger.writer(identity):
+            self.ledger.begin(identity,entry)
+            try:
+                key = archive.save(self.root,data)
+            except Exception:
+                self.ledger.finish(identity,{"reason":"Import failed."},"failed")
+                raise
+            self.ledger.finish(identity,{"dataset_id":key})
+            return key
+
+    def _listing(self, key):
+        # Discovery only. The preview, fit and verification always reload and
+        # validate the full snapshot independently of this small cache.
+        index = self.root / "index" / key
+        if key != "example" and index.is_file() and not index.is_symlink():
+            try:
+                cached = archive.decode(index.read_bytes())
+                if cached["info"]["id"] == key and fingerprint(cached["info"]) == cached["digest"]:
+                    return cached["info"]
+            except (KeyError, ValueError, TypeError, OSError):
+                pass
+        data = self.data(key)
+        info = dict(id=key,name=data["name"],mode=data["mode"],
+                    cuts=sorted({r["cut"] for r in data["rows"]}),
+                    symbols=len({r["symbol"] for r in data["rows"]}))
+        if key != "example":
+            index.parent.mkdir(parents=True,exist_ok=True)
+            try:
+                with index.open("x", encoding="utf-8") as cache:
+                    cache.write(canonical({"info":info,"digest":fingerprint(info)}))
+            except FileExistsError:
+                pass
+        return info
+
+    def catalog(self):
+        datasets = [self._listing(k) for k in ["example", *(p.stem for p in sorted(self.root.glob("*.json")))]]
+        records = [dict(id=r["id"], action=r["action"], status=r["status"],
+                        created_at=r["created_at"],dataset_id=r["dataset_id"])
+                   for r in reversed(self.ledger.records().values())
+                   if r["action"] in ("run","review","shadow","holdout","resolve","correct") and r["status"] != "running"]
+        return dict(datasets=datasets, records=records, progress=list(self.progress.values()))
+
+    def _review_input(self, draft):
+        parent = self.read(draft["parent_id"])
+        if parent["action"] not in ("run", "holdout", "shadow", "resolve", "correct") or parent["status"] != "completed":
+            raise ValueError("Select a completed forecast.")
+        key = draft["symbol"], draft["cut"]
+        if not any((r["symbol"],r["cut"]) == key for r in parent["result"]["cases"]):
+            raise ValueError("Wrong review parent.")
+        data = self.data(parent["dataset_id"])
+        row = next(r for r in data["rows"] if (r["symbol"],r["cut"]) == key)
+        return parent, data, row
+
+    def _prepare(self, draft):
+        action = draft["action"]
+        outbound, peer, parent_digest = None, None, None
+        if action not in {"review","run","reserve","holdout","reject","shadow","intake","resolve","correct"}:
+            raise ValueError("Unknown experiment action.")
+        if action in ("intake","resolve","correct"):
+            parent = self.read(draft["parent_id"])
+            expected = "resolve" if action == "correct" else "shadow"
+            if parent["status"] != "completed" or parent["action"] != expected:
+                raise ValueError("Select a matching forecast receipt.")
+            if action == "correct" and not draft.get("reason","").strip():
+                raise ValueError("Document the correction.")
+            key = parent["dataset_id"]
+            parent_digest = parent["digest"]
+            data = self.data(key)
+            rows = parent["result"]["cases"]
+            cuts = [rows[0]["cut"]]
+        elif action == "review":
+            parent, data, row = self._review_input(draft)
+            key = parent["dataset_id"]
+            parent_digest = parent["digest"]
+            peer = review.preview(row,draft["mode"])
+            outbound = peer["outbound"] or None
+            rows, cuts = [row], [row["cut"]]
+        else:
+            key, cuts = draft["dataset_id"], draft["cuts"]
+            data = self.data(key)
+            rows = [r for r in data["rows"] if r["cut"] in cuts]
+            if not cuts or cuts != sorted({r["cut"] for r in rows}):
+                raise ValueError("Review available dates.")
+        mode = data["mode"]
+        warning = {
+            "fictional":"Practice only. All inputs and outcomes are fictional.",
+            "reconstruction":"Historical reconstruction. Survivor selection and revised prices may bias results.",
+            "as_of":"Reviewed data. Historical scores are separate from registered forward results.",
+        }[mode]
+        if outbound:
+            warning += " Confirming sends the displayed factors through Copilot, potentially off-device."
+        coverage = Counter(k for r in rows if not r["reason"] for k,v in r.get("features",{}).items()
+                           if v is not None)
+        preview = dict(mode=mode,cutoffs=[dates.window(c)["cutoff"] for c in cuts],
+                       rows=len(rows),gaps=sum(bool(r["reason"]) for r in rows),
+                       feature_coverage=dict(coverage),
+                       cost=None if outbound else "0",outbound=outbound,warning=warning)
+        policy = fingerprint(models.manifest())
+        spec = dict(**draft, policy=policy, snapshot=key if key!="example" else fingerprint(data),
+                    parent_digest=parent_digest, review_digest=peer["preview_digest"] if peer else None)
+        spec["dataset_id"] = key
+        spec["cuts"] = cuts
+        spec["space"] = _space(data)
+        if action == "shadow":
+            spec["cohort"] = "simulated" if self.simulated else "forward"
+        if action in ("intake","resolve"):
+            spec["intakes"] = _intakes(self.ledger.records(),draft["parent_id"])
+            preview["intakes"] = len(spec["intakes"])
+        preview["preview_digest"] = fingerprint([spec,preview])
+        return preview, spec, data, rows
+
+    def preview(self, draft):
+        return self._prepare(draft)[0]
+
+    def interrupt(self, identity):
+        """Operator recovery after the writer has stopped. No automatic redispatch."""
+        with self.ledger.writer(identity):
+            self.ledger.finish(identity,{"reason":"Interrupted. Review a new submission."},"interrupted")
+        return self.read(identity)
+
+    def _settle(self, spec, rows, now):
+        parent = self.ledger.read(spec["parent_id"])
+        cohort = parent["result"]["cohort"]
+        if cohort == "forward" and self.simulated:
+            raise ValueError("Use the original clock environment.")
+        admitted = []
+        for identity,digest in spec.get("intakes",{}).items():
+            record = self.ledger.read(identity)
+            if (record["digest"] != digest or record["request"]["parent_id"] != parent["id"]
+                    or record["status"] != "completed" or record["action"] != "intake"):
+                raise IntegrityError
+            quotes = record["request"]["observations"]
+            shadow.intake(rows,quotes,datetime.fromisoformat(record["created_at"]))
+            admitted.extend(quotes)
+        if cohort == "forward":
+            for obs in [*admitted,*spec["observations"]]:
+                if obs.get("reviewed") is not True or not obs.get("locator") or not obs.get("sha256"):
+                    raise ValueError("A reviewed source is required.")
+                archive.check_source(obs, now)
+        if spec["action"] == "intake":
+            shadow.intake(rows,spec["observations"],now)
+            if {q["symbol"] for q in admitted} & {q["symbol"] for q in spec["observations"]}:
+                raise ValueError("Observation already admitted.")
+            return {"count":len(spec["observations"]),"cohort":cohort,"parent_digest":parent["digest"]}
+        correction = spec["action"] == "correct"
+        if correction:
+            if not any(r["status"] == "resolved" for r in rows):
+                raise ValueError("No settled scores.")
+            rows = [{**r, "status":"pending", "actual":None} if r["status"] == "resolved" else r for r in rows]
+        revised = shadow.resolve(rows, spec["observations"], now,admitted=admitted,correction=correction)
+        if correction and all(a["actual"]==b["actual"] for a,b in zip(revised,parent["result"]["cases"])):
+            raise ValueError("No change in closing prices.")
+        return dict(cohort=cohort,cases=revised,summary=experiment.score(revised),
+                    manifest=models.manifest(),parent_digest=parent["digest"])
+
+    def submit(self, draft, digest, identity):
+        with self.locks[hash(identity)%len(self.locks)], self.ledger.writer(identity):
+            previous = self.ledger.records().get(identity)
+            if previous:
+                req = previous["request"]
+                if req["draft"] != draft or req["preview_digest"] != digest:
+                    raise SubmissionConflict
+                return self.read(identity)
+            preview, spec, data, rows = self._prepare(draft)
+            if digest != preview["preview_digest"]:
+                raise SubmissionConflict
+            spec.update(draft=draft,preview_digest=digest)
+            action = spec["action"]
+            if action == "reserve":
+                if data["mode"] == "reconstruction":
+                    raise ValueError("Reconstruction is already seen.")
+                final = sorted({r["cut"] for r in data["rows"] if r["cut"] >= spec["cuts"][0]})
+                if spec["cuts"] != final:
+                    raise ValueError("Reserve a terminal interval.")
+            guard = None
+            finish_guard = None
+            if action in ("intake","resolve","correct"):
+                def guard(entries, now):
+                    if any(e["request"].get("parent_id")==spec["parent_id"] and
+                           ((e["action"] in ("intake","resolve","correct") and e["status"]=="running")
+                            or (e["action"] in ("resolve","correct") and e["status"]=="completed"))
+                           for e in entries.values()):
+                        raise ValueError("Cohort already submitted.")
+                    if action != "correct" and _intakes(entries,spec["parent_id"]) != spec["intakes"]:
+                        raise SubmissionConflict
+                    if entries[spec["parent_id"]]["digest"] != spec["parent_digest"]:
+                        raise SubmissionConflict
+            if action == "shadow":
+                if len(spec["cuts"]) != 1:
+                    raise ValueError("Register one signal cohort.")
+                def guard(entries, now):
+                    shadow.eligible(data, spec["cuts"][0], now, simulated=self.simulated)
+                    end = dates.window(spec["cuts"][0])["end"]
+                    if any(e["action"] == "import" and e["request"]["space"] == spec["space"]
+                           and any(target >= end for target in e["request"]["targets"]) for e in entries.values()):
+                        raise ValueError("Later evidence imported.")
+                    for path in self.root.glob("*.json"):
+                        other = self.data(path.stem)
+                        if _space(other)==spec["space"] and any(o["end"]>=end for o in other["outcomes"]):
+                            raise ValueError("Later evidence archived.")
+                    if any(e["action"] == "shadow" and e["request"]["cuts"] == spec["cuts"]
+                           and e["request"]["cohort"]==spec["cohort"] and e["status"] in ("running","completed")
+                           for e in entries.values()):
+                        raise SubmissionConflict
+                def finish_guard(entries, now):
+                    shadow.eligible(data,spec["cuts"][0],now,simulated=self.simulated)
+            if not self.ledger.begin(identity,spec,check=guard):
+                return self.read(identity)
+            def progress(done,total):
+                self.progress[identity] = dict(id=identity,status="running",done=done,total=total)
+            start = monotonic()
+            progress(0,len(spec.get("cuts",[None])))
+            try:
+                if action == "review":
+                    result = review.run(rows[0],spec["mode"],spec["review_digest"])
+                elif action in ("intake","resolve","correct"):
+                    when = datetime.fromisoformat(self.ledger.read(identity)["created_at"])
+                    result = self._settle(spec,rows,when)
+                elif action == "reserve":
+                    result = {"locked":True}
+                elif action == "reject":
+                    result = {"reason":draft["reason"]}
+                else:
+                    result = experiment.evaluate(data,spec["cuts"],progress=progress,holdout=action=="holdout")
+                    result["elapsed_ms"] = round((monotonic()-start)*1000)
+                    if action == "shadow":
+                        result["cohort"] = "simulated" if self.simulated else "forward"
+                    if action == "holdout":
+                        result["cohort"] = "holdout"
+                    if action == "run" and ledger.seen(self.ledger.records(),spec["cuts"],space=spec["space"]):
+                        result["cohort"] = "already seen"
+                self.ledger.finish(identity,result,"rejected" if action=="reject" else "completed",check=finish_guard)
+            except Exception:
+                self.ledger.finish(identity,{"reason":"Execution failed; check evidence and retry with a new review.",
+                                             "done":self.progress[identity]["done"]},"failed")
+                raise
+            finally:
+                self.progress.pop(identity,None)
+            return self.read(identity)
+
+    def read(self, identity):
+        record = self.ledger.read(identity)
+        spec = record["request"]
+        if record["status"] != "completed":
+            return {**record,"mode":"unavailable","request":spec.get("draft",spec)}
+        data = self.data(record["dataset_id"])
+        result = record["result"]
+        if record["dataset_id"] == "example" and spec["snapshot"] != fingerprint(data):
+            raise IntegrityError
+        if spec["policy"] != fingerprint(models.manifest()):
+            raise IntegrityError
+        if record["action"] == "review":
+            parent, _, row = self._review_input(spec)
+            if parent["digest"] != spec["parent_digest"]:
+                raise IntegrityError
+            try:
+                review.verify(row,result)
+            except ValueError as exc:
+                raise IntegrityError from exc
+        elif record["action"] == "intake":
+            parent = self.read(spec["parent_id"])
+            if self._settle(spec,parent["result"]["cases"],datetime.fromisoformat(record["created_at"])) != result:
+                raise IntegrityError
+        elif record["action"] in ("run","holdout","shadow","resolve","correct"):
+            cases = result["cases"]
+            if record["action"] in ("resolve","correct"):
+                parent = self.read(spec["parent_id"])
+                if parent["digest"] != spec["parent_digest"]:
+                    raise IntegrityError
+                if self._settle(spec,parent["result"]["cases"],datetime.fromisoformat(record["created_at"])) != result:
+                    raise IntegrityError
+            if (result["manifest"] != models.manifest() or metrics.summarize(cases) != result["summary"]
+                    or any(c["errors"] != {m:metrics.errors(c,m) for m in c["predictions"]} for c in cases)):
+                raise IntegrityError
+        return {**record,"request":spec["draft"],"mode":result.get("cohort",data["mode"])}
+
+    def reproduce(self, identity):
+        stored = self.read(identity)
+        if stored["action"] not in ("run","holdout","shadow") or stored["status"] != "completed":
+            raise ValueError("Only a complete forecast can be refitted.")
+        fresh = experiment.evaluate(self.data(stored["dataset_id"]),stored["request"]["cuts"],
+                                    holdout=stored["action"]=="holdout")
+        if any(fingerprint(value) != fingerprint(stored["result"][key]) for key,value in fresh.items()):
+            raise IntegrityError
+        return {"id":identity,"matched":True}
+
+
+def _intakes(entries, parent_id):
+    return {key:r["digest"] for key,r in entries.items()
+            if r["action"]=="intake" and r["status"]=="completed" and r["request"]["parent_id"]==parent_id}
+
+
+def _space(data):
+    return "practice" if data["mode"]=="fictional" else "real"

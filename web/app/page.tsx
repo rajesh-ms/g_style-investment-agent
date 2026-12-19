@@ -11,6 +11,7 @@ import { Portfolio } from "./desk/Portfolio";
 import { Setups } from "./desk/Setups";
 import { Outcomes } from "./desk/Outcomes";
 import { Backtest } from "./desk/Backtest";
+import { Forecast } from "./desk/Forecast";
 import { Learning } from "./desk/Learning";
 import { request, type FilingSet, type Run } from "./research";
 
@@ -78,6 +79,7 @@ const workspaces = [
   { key: "setups", name: "Setups", panel: Setups },
   { key: "outcomes", name: "Outcomes", panel: Outcomes },
   { key: "backtest", name: "Backtest", panel: Backtest },
+  { key: "forecast", name: "Forecast Lab", panel: Forecast },
   { key: "learning", name: "Learning", panel: Learning },
 ];
 

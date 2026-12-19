@@ -1,6 +1,6 @@
 # Research desk: follow-ups through outcome review (M03–M11)
 
-**Proposed for owner review, December 18, 2026.** Baseline: `v0.1.0-m02`
+**Approved by the owner for development and testing through M11, December 18, 2026.** Baseline: `v0.1.0-m02`
 (`2e79bd5`). Nothing below is an implementation or release claim.
 See the [roadmap](../../roadmap.md), [architecture](2026-12-18-investment-research-design.md),
 [glossary](../../../CONTEXT.md) and [approval rule](../../adr/0001-owner-approved-improvements.md).

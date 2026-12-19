@@ -14,9 +14,17 @@ export const test = base.extend<{ journal: void }>({
     const db = path.join(info.project.outputDir, "active.sqlite3");
     const archive = path.join(info.project.outputDir, "active-archive");
     expect(existsSync(db) || existsSync(archive)).toBe(false);
-    execFileSync(python, [
-      "-m", "research.filings", "import", "fixtures/filings/example-02/manifest.json", "--archive", archive,
-    ], { cwd: root });
+    const sets = /comparison|learning/.test(info.file) ? ["example-02", "example-03", "example-04"] : ["example-02"];
+    for (const id of sets) {
+      execFileSync(python, [
+        "-m", "research.filings", "import", `fixtures/filings/${id}/manifest.json`, "--archive", archive,
+      ], { cwd: root });
+    }
+    if (/valuation|portfolio|setup|outcome|backtest|learning/.test(info.file)) {
+      execFileSync(python, [
+        "-m", "research.market", "import", "fixtures/market/manifest.json", "--archive", archive,
+      ], { cwd: root });
+    }
     try {
       await use();
     } finally {

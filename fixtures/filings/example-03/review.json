@@ -1,0 +1,14 @@
+{
+  "approved": true,
+  "set_id": "example-03",
+  "issuer": "EXAMPLE-03",
+  "cik": "9999999903",
+  "periods": ["2023-12-31", "2024-12-31"],
+  "accession": "9999999903-25-000001",
+  "primary_hash": "dc3dca8f3c3f8ced2ca33b2d910b6e75006167b9047c2837a78548bb855577af",
+  "available_at": "2025-02-15T05:00:00Z",
+  "metric": "operating_margin",
+  "claim": "management_explains_change",
+  "locator": "9999999903-25-000001#margin-change",
+  "quote": "We attribute the increase in operating margin from 2023 to 2024 primarily to higher selling prices."
+}

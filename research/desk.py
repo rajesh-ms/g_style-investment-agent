@@ -5,12 +5,12 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
 
-from . import followup
+from . import comparison, followup, lab, market, valuation
 from .journal import IntegrityError, Journal, SubmissionConflict
 from .studies import StudyBook
 
 
-def install(app: FastAPI, journal: Journal, reviews: Path):
+def install(app: FastAPI, journal: Journal, reviews: Path, comparison_sets: tuple[str, ...], market_root: Path):
     book = StudyBook(journal)
     router = APIRouter(prefix="/desk")
 
@@ -32,4 +32,8 @@ def install(app: FastAPI, journal: Journal, reviews: Path):
         return book.read(study_id)
 
     followup.install(router, book, reviews)
+    lab.install(router, book)
+    comparison.install(router, book, comparison_sets)
+    market.install(router, market_root)
+    valuation.install(router, book, market_root)
     app.include_router(router)

@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import provider
+from . import lab, provider
 from .attribution import resolve_review
 from .filings import InvalidSet
 from .journal import IntegrityError
@@ -123,7 +123,7 @@ def install(router: APIRouter, book: StudyBook, reviews: Path) -> None:
         model, prompt, outbound = None, None, None
         if body.mode == "copilot":
             model = os.environ.get("RESEARCH_MODEL", "gpt-6.3-astra")
-            prompt = BASE_PROMPT
+            prompt = lab.active_prompt(book.journal)
             outbound = provider.tool_payload(body.question, prompt=prompt, model=model)
         saved.update(model=model, prompt=prompt)
         return saved, {"model": model, "outbound": outbound,

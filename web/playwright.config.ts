@@ -17,7 +17,9 @@ export default defineConfig({
       env: {
         RESEARCH_DB: path.join(root, "web", "test-results", "active.sqlite3"),
         RESEARCH_ARCHIVE: path.join(root, "web", "test-results", "active-archive"),
+        RESEARCH_MARKET: path.join(root, "web", "test-results", "active-archive"),
         RESEARCH_FILING_SET: "example-02",
+        RESEARCH_COMPARISON_SETS: "example-02,example-03,example-04",
         RESEARCH_REVIEWS: path.join(root, "fixtures", "filings"),
         RESEARCH_COPILOT_KEY_FILE: "",
         RESEARCH_MODEL: "gpt-6.3-astra",

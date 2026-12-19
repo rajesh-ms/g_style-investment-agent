@@ -4,6 +4,9 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Feedback } from "./feedback";
 import { Evidence, FilingDetails } from "./evidence";
 import { FollowUp, readFollowUp, type FollowUpStudy } from "./desk/FollowUp";
+import { Comparison } from "./desk/Comparison";
+import { Lab } from "./desk/Lab";
+import { Valuation } from "./desk/Valuation";
 import { request, type FilingSet, type Run } from "./research";
 
 const QUESTION = "How did operating margin change?";
@@ -56,12 +59,50 @@ function Answer({ run, study, onDraft, onFollowUpDraft }: AnswerProps) {
       {run.filing && !mismatch && <FilingDetails filing={run.filing} />}
       <Feedback runId={run.run_id} onDraft={onDraft} />
       {status === "verified" && <FollowUp run={run} initialStudy={study} blocked={mismatch}
+        renderClaimFeedback={child => child.result.claims.length ? <Lab key={child.study_id} study={child} /> : null}
         onDraft={onFollowUpDraft} onMismatch={() => setMismatch(true)} />}
     </section>
   );
 }
 
+const workspaces = [
+  { key: "research", name: "Research", panel: MarginDesk },
+  { key: "compare", name: "Compare", panel: Comparison },
+  { key: "valuation", name: "Valuation", panel: Valuation },
+];
+
 export default function ResearchDesk() {
+  const [selected, setSelected] = useState<string>();
+  useEffect(() => {
+    setSelected(new URLSearchParams(location.search).get("tool") ?? "research");
+  }, []);
+  const active = workspaces.find(item => item.key === selected);
+  return (
+    <>
+      <header>
+        <div className="row wrap">
+          <div className="brand">
+            <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+              <path fill="currentColor" stroke="none" d="M2 12 15 4v6L2 18zm0 10 13-8v6L2 28zm17-10 11-7v6L19 18zm0 10 11-7v6l-11 7z" />
+            </svg>
+            G-Style Research
+          </div>
+          <span className="demo">Local research journal</span>
+        </div>
+        <nav className="wrap tools" aria-label="Research tools">
+          {workspaces.map(({ key, name }) => <a key={key} href={key === "research" ? "/" : `/?tool=${key}`}
+            aria-current={selected === key ? "page" : undefined}>{name}</a>)}
+        </nav>
+      </header>
+      <main className="wrap workspace">
+        {selected === undefined ? <p role="status">Opening…</p> :
+          active ? <active.panel /> : <p role="alert">Unknown research tool. Choose a tool above.</p>}
+      </main>
+    </>
+  );
+}
+
+function MarginDesk() {
   const [question, setQuestion] = useState(QUESTION);
   const [cutoff, setCutoff] = useState(DEFAULT_TIME);
   const [run, setRun] = useState<Run>();
@@ -160,22 +201,13 @@ export default function ResearchDesk() {
 
   return (
     <>
-      <header>
-        <div className="row wrap">
-          <div className="brand">
-            <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
-              <path fill="currentColor" stroke="none" d="M2 12 15 4v6L2 18zm0 10 13-8v6L2 28zm17-10 11-7v6L19 18zm0 10 11-7v6l-11 7z" />
-            </svg>
-            G-Style Research
-          </div>
-          <span className="demo">{loading ? "Opening…" : source === null ? "No source selected" :
-            archived ? "Historical reconstruction" : "Synthetic demo"}</span>
-        </div>
-      </header>
-      <main className="wrap">
         <div className="row title">
           <h1>Research desk</h1>
-          {source !== null && <span className="issuer">Issuer <strong>{archived?.issuer ?? "EXAMPLE-01"}</strong></span>}
+          <div className="origin">
+            <span>{loading ? "Opening…" : source === null ? "No source selected" :
+              archived ? "Historical reconstruction" : "Synthetic demo"}</span>
+            {source !== null && <span className="issuer">Issuer <strong>{archived?.issuer ?? "EXAMPLE-01"}</strong></span>}
+          </div>
         </div>
         <form className="composer" onSubmit={ask}>
           <label htmlFor="question">Research question</label>
@@ -228,8 +260,7 @@ export default function ResearchDesk() {
             )}
           </section>
         )}
-        <footer>{source !== null && (archived ? "Archived evidence · " : "Fictional issuer · ")}Local research journal</footer>
-      </main>
+        <footer>{source !== null && (archived ? "Archived evidence · " : "Fictional issuer · ")}Research only</footer>
     </>
   );
 }

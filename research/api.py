@@ -47,11 +47,12 @@ class Question(BaseModel):
 
 
 def create_app(db_path: Path, source_path: Path, *, archive_root: Path | None = None,
-               filing_set_id: str | None = None, reviews: Path = ROOT / "fixtures/filings") -> FastAPI:
+               filing_set_id: str | None = None, reviews: Path = ROOT / "fixtures/filings",
+               comparison_sets: tuple[str, ...] = (), market_root: Path | None = None) -> FastAPI:
     app = FastAPI(title="Local research")
     archive = FilingArchive(archive_root) if archive_root else None
     journal = Journal(db_path, archive)
-    desk.install(app, journal, reviews)
+    desk.install(app, journal, reviews, comparison_sets, market_root or db_path.parent / "prices")
 
     @app.get("/filing-sets")
     def catalog():
@@ -120,4 +121,7 @@ app = create_app(
     archive_root=ROOT / os.environ.get("RESEARCH_ARCHIVE", ".local/filings"),
     filing_set_id=os.environ.get("RESEARCH_FILING_SET"),
     reviews=ROOT / os.environ.get("RESEARCH_REVIEWS", "fixtures/filings"),
+    comparison_sets=tuple(s.strip() for s in os.environ.get("RESEARCH_COMPARISON_SETS", "").split(",")
+                          if s.strip()),
+    market_root=ROOT / os.environ.get("RESEARCH_MARKET", ".local/prices"),
 )

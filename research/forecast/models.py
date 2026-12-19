@@ -1,0 +1,296 @@
+"""Quarterly forecasts. Fit on prior returns, report prices in starting units."""
+
+from collections import defaultdict
+from math import isfinite
+from platform import python_version
+
+import numpy as np
+
+from ..market_review import instant
+from . import dates, models_tree
+
+CONTROLS = ("flat", "technical", "sec", "combined")
+_TECH = ("mom", "trend", "long", "vol", "rsi")
+_SEC = ("growth", "margin", "capital", "roa", "flow", "liquidity")
+_CORE = _TECH + _SEC
+_FAMILIES = ("fund", "tech", "macro", "text")
+_LAGS = ("lag1", "lag2", "lag3", "lag4")
+_WEIGHTS = {"flat": .5, "expanded": 1 / 6, "tree": 1 / 6, "ar": 1 / 6}
+_PENALTY = .08
+_LABEL_CAP = .65
+_POINT_CAP = .35
+_CLIP = (.025, .975)
+_SCALE_FLOOR = .00001
+_MIN_CASES = 20
+_MIN_DATES = 4
+_BANDS = (.1, .5, .9)
+_MIN_AR = 2
+
+
+def manifest() -> dict:
+    """Return the immutable policy as a fresh JSON value, separate from run data."""
+    arms = {
+        "flat": {"return": 0},
+        "technical": {"ridge": list(_TECH)},
+        "sec": {"ridge": list(_SEC)},
+        "combined": {"ridge": list(_CORE)},
+        "expanded": {"ridge": "combined", "add_prefixes": [f + "_" for f in _FAMILIES]},
+        "tree": dict(features="expanded", loss="squared_error", initial="mean",
+                     rounds=models_tree.ROUNDS, rate=models_tree.RATE, depth=models_tree.DEPTH,
+                     bins=models_tree.BINS, edges="lower", min_leaf=models_tree.MIN_LEAF),
+        "ar": dict(ridge=list(_LAGS), complete_cases=True, min_train=_MIN_AR),
+        "corrected": {"scale": "combined times mean pooled actual/combined", "floor": "calibration"},
+        "blend": {"weights": _WEIGHTS.copy(), "require_all": True},
+    }
+    for family in _FAMILIES:
+        arms["plus_" + family] = dict(ridge="combined", add_prefix=family + "_")
+        arms["without_" + family] = dict(ridge="expanded", drop_prefix=family + "_")
+    return dict(
+        version=1, python=python_version(), numpy=np.__version__, device="cpu", seed=None,
+        models=arms, label_cap=_LABEL_CAP, point_return_cap=_POINT_CAP,
+        preprocessing=dict(impute="median", clip=list(_CLIP), ddof=0,
+                           scale_floor=_SCALE_FLOOR, missing_flags="unscaled"),
+        ridge=dict(penalty_per_row=_PENALTY, penalize_intercept=False),
+        calibration=dict(pool="settled out-of-sample by model", residual="actual/point",
+                         min_cases=_MIN_CASES, min_target_dates=_MIN_DATES,
+                         quantiles=list(_BANDS), method="linear", up="strictly above close"),
+    )
+
+
+def _design(rows, fields, n):
+    raw = np.asarray([[row["features"].get(key) for key in fields] for row in rows],
+                     dtype=float)
+    # A column with no training values cannot inform even the missing flag.
+    raw[:, np.isnan(raw[:n]).all(axis=0)] = 0
+    missing = np.isnan(raw)
+    center = np.nanmedian(raw[:n], axis=0)
+    low, high = np.nanquantile(raw[:n], _CLIP, axis=0)
+    clean = np.clip(np.where(missing, center, raw), low, high)
+    scale = np.maximum(clean[:n].std(axis=0), _SCALE_FLOOR)
+    return (clean - clean[:n].mean(axis=0)) / scale, missing
+
+
+def _ridge(values, missing, y):
+    # Column selection can otherwise change BLAS reduction order versus the pilot.
+    design = np.ascontiguousarray(np.column_stack((values, missing, np.ones(len(values)))))
+    x = design[:len(y)]
+    penalty = np.eye(design.shape[1]) * len(y) * _PENALTY
+    penalty[-1, -1] = 0
+    weights = np.linalg.solve(x.T @ x + penalty, x.T @ y)
+    return np.clip(design[len(y):] @ weights, -_POINT_CAP, _POINT_CAP)
+
+
+def _sample(history, name):
+    ratios, dates = [], set()
+    for case in history:
+        point = case["predictions"].get(name, {}).get("point")
+        if point and point > 0 and case.get("actual") and case["actual"] > 0:
+            ratio = case["actual"] / point
+            if isfinite(ratio) and ratio > 0:
+                ratios.append(ratio)
+                dates.add(case["end"])
+    return np.sort(ratios), len(dates)
+
+
+def _sufficient(ratios, dates):
+    return len(ratios) >= _MIN_CASES and dates >= _MIN_DATES
+
+
+def _calibrate(prices, points, sample):
+    ratios, dates = sample
+    n = len(ratios)
+    results = [dict(point=float(point), direction="up" if point > price else
+                    "down" if point < price else "flat", probability=None, probability_call=None,
+                    bear=None, base=None, bull=None, n=n, reason="Insufficient pooled calibration history")
+               for price, point in zip(prices, points, strict=True)]
+    if not _sufficient(ratios, dates):
+        return results
+    with np.errstate(over="ignore"):
+        bands = points[:, None] * np.quantile(ratios, _BANDS)
+    up = (n - np.searchsorted(ratios, prices / points, side="right")) / n
+    for result, p, band in zip(results, up.tolist(), bands.tolist(), strict=True):
+        low, mid, high = [v if isfinite(v) and v > 0 else None for v in band]
+        reason = "Band outside price range" if None in (low, mid, high) else None
+        result.update(probability=p, probability_call="up" if p > .5 else "down",
+                      bear=low, base=mid, bull=high, reason=reason)
+    return results
+
+
+def _fit(function, *args):
+    """A numerical failure is local to one arm and its dependants."""
+    try:
+        return function(*args)
+    except (np.linalg.LinAlgError, ArithmeticError):
+        return "Numerical fit failed"
+
+
+def _ridge_arms(fields, values, missing, y, controls_only):
+    def fit(keys):
+        cols = [fields.index(key) for key in keys]
+        return _fit(_ridge, values[:, cols], missing[:, cols], y)
+
+    arms = dict(technical=fit(_TECH), sec=fit(_SEC), combined=fit(_CORE))
+    if controls_only:
+        return arms
+    arms["expanded"] = fit(fields)
+    for family in _FAMILIES:
+        added = tuple(key for key in fields if key.startswith(family + "_"))
+        gap = "No training evidence for this family"
+        arms["plus_" + family] = fit(_CORE + added) if added else gap
+        arms["without_" + family] = fit([key for key in fields if key not in added]) if added else gap
+    return arms
+
+
+def _withheld(reason):
+    return dict(point=None, direction=None, probability=None, probability_call=None,
+                bear=None, base=None, bull=None, n=0, reason=reason)
+
+
+def _ar(train, test, y):
+    def complete(row):
+        return all(row["features"].get(k) is not None for k in _LAGS)
+
+    keep = [complete(row) for row in train]
+    prior = [row for row, ok in zip(train, keep) if ok]
+    out = np.full(len(test), np.nan)
+    if len(prior) >= _MIN_AR:
+        ready = [complete(row) for row in test]
+        rows = prior + [row for row, ok in zip(test, ready) if ok]
+        values, missing = _design(rows, _LAGS, len(prior))
+        out[ready] = _ridge(values, missing, y[keep])
+    return out
+
+
+def _forecast_cut(train, test, history, controls_only=False):
+    prices = np.array([row["price"] for row in test], dtype=float)
+    if not train:
+        flat = _calibrate(prices, prices, _sample(history, "flat"))
+        names = CONTROLS if controls_only else manifest()["models"]
+        return [{name: result if name == "flat" else _withheld("No settled training window")
+                 for name in names} for result in flat]
+    y = np.clip([row["y"] for row in train], -_LABEL_CAP, _LABEL_CAP)
+    prefixes = tuple(f + "_" for f in _FAMILIES)
+    extra = set() if controls_only else {
+        key for row in train for key, value in row["features"].items()
+        if value is not None and key.startswith(prefixes)}
+    fields = _CORE + tuple(sorted(extra))
+    values, missing = _design(train + test, fields, len(train))
+    returns = {"flat": np.zeros(len(test)), **_ridge_arms(fields, values, missing, y, controls_only)}
+    combined = _sample(history, "combined")
+    if not controls_only:
+        tree = _fit(models_tree.boost, np.column_stack((values, missing)), y)
+        returns["tree"] = tree if isinstance(tree, str) else np.clip(tree, -_POINT_CAP, _POINT_CAP)
+        returns["ar"] = _fit(_ar, train, test, y)
+        if any(isinstance(returns[name], str) for name in _WEIGHTS):
+            returns["blend"] = "Blend component unavailable"
+        else:
+            returns["blend"] = sum(weight * returns[name] for name, weight in _WEIGHTS.items())
+        if isinstance(returns["combined"], str):
+            returns["corrected"] = "Combined fit unavailable"
+        elif _sufficient(*combined):
+            corrected = (1 + returns["combined"]) * combined[0].mean() - 1
+            returns["corrected"] = np.clip(corrected, -_POINT_CAP, _POINT_CAP)
+        else:
+            returns["corrected"] = "Insufficient settled combined predictions"
+    results = [{} for _ in test]
+    for name, arm in returns.items():
+        if isinstance(arm, str):
+            for row in results:
+                row[name] = _withheld(arm)
+            continue
+        with np.errstate(over="ignore"):
+            points = prices * (1 + arm)
+        valid = np.isfinite(points) & (points > 0)
+        sample = combined if name == "combined" else _sample(history, name)
+        supported = iter(_calibrate(prices[valid], points[valid], sample))
+        for row, ok, value in zip(results, valid, arm):
+            if ok:
+                row[name] = next(supported)
+            elif np.isnan(value) and name in ("ar", "blend"):
+                row[name] = _withheld("Incomplete monthly lag history")
+            else:
+                row[name] = _withheld("Point outside price range")
+    return results
+
+
+def settled_window(train, history, cut):
+    """Use the same strict boundary for fit labels and out-of-sample residuals."""
+    cutoff = instant(dates.window(cut)["cutoff"])
+
+    def settled(row):
+        available = row.get("available_at")
+        return row["end"] < cut and (available is None or instant(available) < cutoff)
+
+    eligible = [r for r in train if settled(r) and r.get("y") is not None and not r.get("reason")]
+    past = [r for r in history if settled(r) and r.get("status", "resolved") == "resolved"]
+    return eligible, past
+
+
+def start_gap(row):
+    if row.get("reason"):
+        return row["reason"]
+    price = row["price"]
+    if type(price) not in (int, float) or not isfinite(price) or price <= 0:
+        return "No eligible starting close"
+    return None
+
+
+def challenger_gap(row, outcome=None):
+    """An absent observation-date field denotes a scheduled close."""
+    if "observed_cut" in row and row["observed_cut"] != row.get("cut"):
+        return "No scheduled starting close"
+    if outcome and outcome.get("observed_end", row["end"]) != row["end"]:
+        return "No scheduled target close"
+    return None
+
+
+def _exact_endpoints(row):
+    return row.get("challenger_eligible", True) and not challenger_gap(row, row)
+
+
+def forecast_window(train, test, history):
+    """Fit a settled window, keeping strict combined points for later correction."""
+    valid, exact = [], []
+    results = [None] * len(test)
+    strict = [None] * len(test)
+    for i, row in enumerate(test):
+        if reason := start_gap(row):
+            results[i] = {name: _withheld(reason) for name in manifest()["models"]}
+        else:
+            valid.append(i)
+            if not challenger_gap(row):
+                exact.append(i)
+    if not valid:
+        return results, strict
+
+    clean = [r for r in train if _exact_endpoints(r)]
+    past = [dict(c, predictions=c.get("strict_predictions", c["predictions"]))
+            for c in history if _exact_endpoints(c)]
+    if exact:
+        fitted = _forecast_cut(clean, [test[i] for i in exact], past)
+        for i, forecast in zip(exact, fitted, strict=True):
+            strict[i] = results[i] = forecast
+    if len(clean) != len(train) or len(past) != len(history) or valid != exact:
+        controls = _forecast_cut(train, [test[i] for i in valid], history, controls_only=True)
+        for i, control in zip(valid, controls, strict=True):
+            candidates = strict[i]
+            if candidates is None:
+                gap = challenger_gap(test[i])
+                candidates = {name: _withheld(gap) for name in manifest()["models"]}
+            results[i] = {name: control[name] if name in CONTROLS else result
+                          for name, result in candidates.items()}
+    return results, strict
+
+
+def predict(train: list[dict], test: list[dict], history: list[dict]) -> list[dict]:
+    """Fit one expanding window per signal day and preserve input order."""
+    groups = defaultdict(list)
+    results = [{} for _ in test]
+    for i, row in enumerate(test):
+        groups[row["cut"]].append(i)
+    for cut, indices in groups.items():
+        eligible, past = settled_window(train, history, cut)
+        forecasts, _ = forecast_window(eligible, [test[i] for i in indices], past)
+        for i, forecast in zip(indices, forecasts, strict=True):
+            results[i] = forecast
+    return results

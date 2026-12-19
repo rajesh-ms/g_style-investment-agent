@@ -1,9 +1,11 @@
 # M02: Explain an operating margin change from annual filings
 
-**Status:** Proposal for owner review. This document does not authorize a live connection or a release.
+**Status:** Owner approved the M02 design and local reference case on 18 December 2026. This document does not authorize a live connection or a release.
 
-**Decision requested:** Use one locally archived SEC EDGAR filing set for the
+**Decision:** Use one locally archived SEC EDGAR filing set for the
 first real-company comparison. Keep the synthetic demo as the default.
+
+**Implementation:** [Test-first implementation plan](../plans/2026-12-18-filing-research.md).
 
 ## Why this milestone
 
@@ -14,7 +16,7 @@ an amendment, using the same question and without a model.
 
 ## Approaches
 
-- **Local filing set (recommended).** Import two original 10-Ks, one 10-K/A
+- **Local filing set (selected).** Import two original 10-Ks, one 10-K/A
   and their EDGAR filing indexes. The documents are fixed and reviewable.
   Someone must assemble and verify the set before using it.
 - **Live filing retrieval.** Easier to refresh, but needs access policy,
@@ -68,7 +70,7 @@ retention, coverage, date precision, acquisition method and cost. If any
 required check is missing, do not enable the set. No live downloads, refresh,
 provider credentials, broker, personal holdings or candidate activation.
 
-**Proposed responsibilities.** After source approval the implementer prepares
+**Responsibilities.** After source approval the implementer prepares
 the private reference set from the public archive, outside the application.
 Before importing, the reviewer records the human-readable statement row and
 amount for each fact and the amendment classification, with a locator into the
@@ -81,7 +83,7 @@ reviewed scope and verified numbers, not an automated legal interpretation.
 ## Selection and calculation
 
 1. Preserve acceptance, filing date, retrieval and availability separately.
-   For this historical demo propose a conservative eligibility boundary of
+   For this historical demo use a conservative eligibility boundary of
    **05:00 UTC on the calendar day after the filing date**, never earlier
    than acceptance. This is a policy for the demo, not a claim about the
    first public dissemination instant. Reject missing or contradictory dates.

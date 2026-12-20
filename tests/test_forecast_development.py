@@ -1,0 +1,489 @@
+from copy import deepcopy
+import json
+from statistics import median
+from uuid import uuid4
+
+import pytest
+
+from research.forecast import experiment, metrics, models
+from research.forecast.example import dataset
+
+
+@pytest.mark.parametrize("factor,incumbent,protected,before,after", [
+    (.82, 90.20, 99.20, 100.10, 100.10),
+    (.50, 65, 80, 82.50, 87.50),
+    (1., 110, 110, 110, 110),
+])
+def test_half_discount_is_in_dollars_before_the_floor(factor, incumbent, protected, before, after):
+    prices = models.discount_points(100., 110., factor)
+    assert prices == pytest.approx(dict(incumbent=incumbent, protected=protected,
+                                       half=before, after_cap=after))
+
+
+def test_missing_volatility_keeps_the_blend_and_invalid_inputs_do_not_select_another_model():
+    assert models.volatility_discount(None, .3, 63) == 1.
+    assert models.volatility_discount(.4, .2, 63) == pytest.approx(.9559974818331)
+    for invalid in (True, 0, -1, 1.5, None):
+        with pytest.raises(ValueError):
+            models.volatility_discount(.4, .2, invalid)
+    for invalid in (None, True, -1, 0, float("nan"), float("inf"), 119):
+        with pytest.raises(ValueError):
+            models.discount_points(100, invalid, .9)
+
+
+def test_development_is_opt_in_freezes_the_reference_and_keeps_full_stage_precision():
+    data = dataset()
+    cuts = ["2021-03-18", "2021-06-18", "2021-09-17"]
+    prior = [r["features"]["vol"] for r in data["rows"] if r["end"] < cuts[0]]
+    for r in data["rows"]:
+        if r["cut"] in cuts:
+            r["features"]["vol"] = 2.
+    original = experiment.evaluate(data, cuts, holdout=True)
+    trial = experiment.evaluate(data, cuts, holdout=True, development=True)
+    assert "incumbent" not in original["manifest"]["models"]
+    assert trial["manifest"] == models.manifest(development=True)
+    assert trial["manifest"]["models"]["incumbent"]["version"] == "c264ccc"
+    for old, case in zip(original["cases"], trial["cases"], strict=True):
+        points, trace = case["predictions"], case["stages"]
+        assert points.keys() == trial["manifest"]["models"].keys()
+        assert points["blend"] == old["predictions"]["blend"]
+        assert trace["reference"] == median(prior)
+        assert trace["sessions"] > 60
+        assert trace["raw"] < .65 and trace["capped"] == .65
+        assert points["incumbent"]["point"] == .65 * case["price"]
+        assert points["half"]["point"] >= points["incumbent"]["point"]
+        assert all(points["omit_" + key]["point"] for key in ("tree", "expanded", "ar"))
+    changed = deepcopy(data)
+    for o in changed["outcomes"]:
+        if o["cut"] >= cuts[0]:
+            o["actual"] *= 5
+    rerun = experiment.evaluate(changed, cuts, holdout=True, development=True)
+    assert [c["predictions"] for c in trial["cases"]] == [c["predictions"] for c in rerun["cases"]]
+    assert experiment.evaluate(data, cuts, holdout=True) == original
+
+
+def test_research_arms_share_the_blend_eligibility_even_if_omitting_ar():
+    data = dataset()
+    cut = "2021-03-18"
+    rows = [r for r in data["rows"] if r["cut"] == cut]
+    rows[0]["features"]["lag1"] = None
+    rows[1]["observed_cut"] = "2021-03-17"
+    result = experiment.evaluate(data, [cut], development=True)
+    for c in result["cases"][:2]:
+        assert c["stages"] is None
+        for name in ("incumbent", "half", "omit_ar"):
+            assert c["predictions"][name]["point"] is None
+            assert c["predictions"][name]["reason"] == c["predictions"]["blend"]["reason"]
+    assert result["summary"]["models"]["half"]["scored"] == 6
+
+
+def pair(symbol, actual, blend, factor, *, cut="2021-03-18"):
+    points = models.discount_points(100, blend, factor)
+    amounts = dict(points, flat=100, blend=blend, **{"omit_"+k: points["incumbent"] for k in models.ACTIVE})
+    return dict(symbol=symbol, price=100, actual=actual, cut=cut, status="resolved", reason=None,
+                predictions={k: {"point": point} for k, point in amounts.items()},
+                stages=dict(blend=blend/100, raw=blend/100*factor, capped=points["incumbent"]/100,
+                            volatility=.4, factor=factor))
+
+
+def test_matched_diagnostics_count_tied_ranks_and_fractional_call_budget():
+    rows = [pair("A", 110, 110, .82), pair("B", 90, 110, .5), pair("C", 115, 105, .6)]
+    result = metrics.development_summary(rows)
+    assert result["matched"] == 3
+    by_date = result["dates"]["2021-03-18"]
+    assert by_date["ordering"]["raw"] == 1.
+    assert by_date["ordering"]["capped"] == .75
+    assert by_date["new_ties"] == {"wins": 1, "losses": 0}
+    assert by_date["calls"]["budget"] == 1
+    assert by_date["calls"]["blend_hits"] == .5
+    assert by_date["calls"]["half_hits"] == 1
+    assert by_date["extra_vs_incumbent"] == dict(up=1, down=0, flat=0)
+    assert result["lost_rises"] == dict(floor=1, above=1)
+    assert result["models"]["flat"]["return_mae"] == pytest.approx(35/300)
+    assert result["models"]["flat"]["median_ape"] == pytest.approx(10/90)
+    assert result["models"]["half"]["up_recall"] == .5
+
+
+def test_no_comparison_for_missing_targets_or_absent_classes():
+    cases = [pair("A", 110, 110, .8), pair("B", 110, 105, .5)]
+    cases[1]["status"] = "missing"
+    report = metrics.development_summary(cases)
+    assert report["matched"] == 1 and report["attempted"] == 2
+    assert report["ordering"]["raw"] is None
+    assert report["models"]["incumbent"]["down_recall"] is None
+    cases[0]["status"] = "pending"
+    assert metrics.development_summary(cases)["models"]["half"]["mape"] is None
+
+
+def test_weight_capping_cannot_manufacture_support_or_extra_issuers():
+    history = [dict(symbol=issuer, end=date) for date in range(4) for issuer in ("A", "B", "C")]
+    support = models.training_support(history, [100, 1, 1] * 4, cap=1, minimum=2)
+    assert support["dates"] == 4
+    assert support["before"]["effective"] == pytest.approx(102**2 / 10002)
+    assert support["after"]["effective"] == 3
+    assert support["supported"] is False
+    assert models.training_support(history, [1] * 12, cap=1, minimum=2)["supported"]
+    assert not models.training_support(history[:9], [1]*9, cap=1, minimum=2)["supported"]
+    assert not models.training_support(history, [0]*12, cap=1, minimum=2)["supported"]
+
+
+def test_only_exact_mature_rows_set_the_reference_and_the_two_signal_lag():
+    data = dataset()
+    cuts = ["2022-03-18", "2022-06-17", "2022-09-16"]
+    for o in data["outcomes"]:
+        if o["cut"] == cuts[0]:
+            o["available_at"] = "2022-09-16T22:00:00Z"
+    for r in data["rows"]:
+        if r["cut"] == "2020-03-18":
+            r["observed_cut"] = "2020-03-17"
+            r["features"]["vol"] = 100.
+    report = experiment.evaluate(data, cuts, development=True)
+    case = report["cases"][-1]
+    prior = [r["features"]["vol"] for r in data["rows"]
+             if r["end"] < cuts[-1] and r["cut"] not in ("2020-03-18", cuts[0])]
+    assert case["stages"]["reference"] == median(prior)
+    assert case["stages"]["lag_cut"] == cuts[0]
+    assert case["stages"]["lag_error"] is None
+    for arm in ("feedback", "historical_bias"):
+        assert case["predictions"][arm]["point"] == case["predictions"]["incumbent"]["point"]
+    assert report["cases"][0]["stages"]["lag_error"] is not None
+    assert report["cases"][0]["predictions"]["recent"]["point"] is not None
+
+
+def test_median_rule_does_not_change_scenario_probabilities_or_distribution_loss():
+    from research.forecast import scenarios
+
+    dist = scenarios.distribution([.6, 1.2], [.4, .6])
+    assert dist["median"] == 1.2
+    assert dist["inverse"] == .65
+    assert dist["largest_inverse"] == pytest.approx(4/7)
+    assert dist["without_dominant"] == 1.2
+    assert dist["rise"] == .6
+    assert dist["severe"] == 0
+    assert scenarios.loss(dist, .6) == pytest.approx(dict(crps=.216, brier=.36, severe_brier=0))
+    assert scenarios.distribution([.5, 1.], [.4, .6])["severe"] == .4
+    with pytest.raises(ValueError):
+        scenarios.distribution([0., 1.], [.4, .6])
+
+
+def test_scenarios_do_not_see_held_out_labels_and_require_four_dates():
+    data = dataset()
+    cuts = ["2022-03-18", "2022-06-17", "2022-09-16"]
+    first = experiment.evaluate(data, cuts, development=True, holdout=True)
+    for o in data["outcomes"]:
+        if o["cut"] >= cuts[0]:
+            o["actual"] *= 3
+    second = experiment.evaluate(data, cuts, development=True, holdout=True)
+    for left, right in zip(first["cases"], second["cases"], strict=True):
+        assert set(left["scenarios"]) == {"pool", "quartile", "forest"}
+        assert left["scenarios"] == right["scenarios"]
+        assert left["scenario_losses"]["pool"]["crps"] != right["scenario_losses"]["pool"]["crps"]
+    early = experiment.evaluate(data, ["2020-12-18"], development=True)
+    assert early["cases"][0]["scenarios"] == {}
+
+
+def test_probability_review_uses_date_means_and_bounds_pending_events():
+    from research.forecast import direction
+    forecasts = [
+        dict(cut="day1", price=100, actual=100, status="resolved",
+             rise=dict(reference=.25, raw=.75)),
+        dict(cut="day2", price=100, actual=None, status="pending",
+             rise=dict(reference=.5, raw=1.)),
+        dict(cut="day2", price=100, actual=110, status="resolved",
+             rise=dict(reference=.5, raw=1.)),
+    ]
+    check = direction.review(forecasts, "raw")
+    assert check["pending"] == 1
+    assert check["lower"] == pytest.approx(.125)
+    assert check["upper"] == pytest.approx(.375)
+    assert check["investigate"] is True
+    forecasts[1]["rise"] = {}
+    check = direction.review(forecasts, "raw")
+    assert check["lower"] is check["upper"] is None
+    assert not check["investigate"]
+
+
+def test_rise_curves_are_fitted_only_to_prior_settled_predictions():
+    cuts = ["2023-03-17", "2023-06-16", "2023-09-18"]
+    data = dataset()
+    initial = experiment.evaluate(data, cuts, holdout=True, development=True)
+    for row in data["outcomes"]:
+        if row["cut"] in cuts:
+            row["actual"] *= 2
+    changed = experiment.evaluate(data, cuts, holdout=True, development=True)
+    for a, b in zip(initial["cases"], changed["cases"], strict=True):
+        assert a["rise"] == b["rise"]
+        assert set(a["rise"]) == {"blend", "raw", "capped", "factor", "reference"}
+        assert all(0 <= p <= 1 for p in a["rise"].values())
+    assert initial["cases"][0]["rise"]["reference"] == initial["cases"][-1]["rise"]["reference"]
+
+
+def test_develop_cli_keeps_the_parent_run_and_reports_the_two_declared_blocks(tmp_path, capsys):
+    from research.forecast.__main__ import main
+    from research.forecast.service import Lab
+    from research.journal import Journal
+
+    db = tmp_path / "study.db"
+    lab = Lab(Journal(db))
+    cuts = ["2023-03-17", "2023-06-16", "2023-09-18", "2023-12-18"]
+    draft = dict(action="run", dataset_id="example", cuts=cuts)
+    rid = str(uuid4())
+    original = lab.submit(draft, lab.preview(draft)["preview_digest"], rid)
+    assert main(["--db", str(db), "develop", rid, "--split", cuts[2], "--details"]) == 0
+    study = json.loads(capsys.readouterr().out)
+    assert study["purpose"] == "development" and study["mode"] == "fictional"
+    assert study["parent"] == original["digest"]
+    assert study["comparison"]["matched"] == 32
+    assert [block["matched"] for block in study["blocks"]] == [16, 16]
+    assert study["comparison"]["models"]["half"]["return_mae"] > 0
+    assert study["comparison"]["scenarios"]["forest"]["crps"] >= 0
+    assert study["comparison"]["probability"]["raw"]["brier"] >= 0
+    assert study["comparison"]["transfer"]["n"] == 32
+    assert "weighted" in study["comparison"]["transfer"]["models"]
+    assert study["decision"]["eligible_for_release"] is False
+    assert "half_beats_incumbent" in study["decision"]
+    assert study["cases"][0]["stages"]["raw"] > 0
+    assert lab.read(rid) == original
+    assert lab.reproduce(rid)["matched"]
+    assert len(lab.ledger.records()) == 1
+
+
+def test_development_does_not_consume_a_reservation(tmp_path):
+    from research.forecast import development
+    from research.forecast.service import Lab
+    from research.journal import Journal
+
+    lab = Lab(Journal(tmp_path / "study.db"))
+    draft = dict(action="reserve", dataset_id="example", cuts=["2026-09-18", "2026-12-18"])
+    rid = str(uuid4())
+    lab.submit(draft, lab.preview(draft)["preview_digest"], rid)
+    with pytest.raises(ValueError, match="development"):
+        development.run(lab, rid)
+    assert len(lab.ledger.records()) == 1
+
+
+def test_unsupported_training_is_not_hidden_by_weighting_or_scenario_selection():
+    data = dataset()
+    cut = "2024-03-18"
+    row = next(r for r in data["rows"] if r["cut"] == cut)
+    row["features"]["vol"] = 1.9
+    run = experiment.evaluate(data, [cut], development=True)
+    first = run["cases"][0]
+    assert first["transfer"]["supported"] is False
+    assert first["transfer"]["weighted"] == first["predictions"]["incumbent"]["point"]
+    assert first["transfer"]["flat_fallback"] == first["price"]
+    assert any(c["transfer"]["supported"] for c in run["cases"][1:])
+
+
+def test_fixed_reference_is_identical_when_only_the_training_median_changes():
+    from research.forecast import transfer
+    sample = dict(price=100., blend=110., volatility=.4, sessions=63)
+    assert transfer.reference_point(sample, .2) == pytest.approx(105.159723)
+    assert transfer.reference_point(sample, .4) == 110.
+    assert transfer.reference_point(dict(sample, actual=1), .2) == transfer.reference_point(
+        dict(sample, actual=200), .2)
+
+
+def test_reconstruction_requires_development_designation_and_dated_identity():
+    from research.forecast import development
+    data = dict(dataset(), mode="reconstruction")
+    with pytest.raises(ValueError, match="development"):
+        development.check_inputs(data)
+    data["purpose"] = "development"
+    with pytest.raises(ValueError, match="identity"):
+        development.check_inputs(data)
+
+
+def test_no_approval_or_direction_claim_for_a_block_without_evidence():
+    from research.forecast import development
+    cases = [pair("X", 101, 110, .82), pair("Y", 95, 110, .82)]
+    missing = deepcopy(cases)
+    for c in missing:
+        c["status"] = "missing"
+    verdict = development.decision([metrics.development_summary(rows) for rows in (cases, missing)])
+    assert verdict["half_beats_incumbent"] is None
+    assert verdict["recovers_rises"] is None
+    assert not verdict["eligible_for_release"]
+
+
+def test_mixed_periods_do_not_pool_away_a_failure():
+    from research.forecast import development
+    first = [pair("A", 101, 110, .82), pair("B", 103, 110, .82)]
+    second = [pair("C", 90, 110, .82)]
+    verdict = development.decision([metrics.development_summary(rows) for rows in (first, second)])
+    assert verdict["half_beats_incumbent"] is False
+    assert not verdict["eligible_for_release"]
+
+
+def test_issuer_and_date_sensitivity_expose_a_single_driver_without_removing_it():
+    rows = [pair("A", 110, 110, .82), pair("B", 94, 110, .82, cut="2021-06-18")]
+    rows[0]["stages"]["reference"] = .6
+    rows[1]["stages"]["reference"] = .2
+    report = metrics.development_summary(rows)
+    assert report["matched"] == 2
+    assert report["sensitivity"]["positive_without_any_date"] is False
+    assert report["sensitivity"]["positive_without_any_issuer"] is False
+    assert report["by_volatility"]["above_reference"]["matched"] == 1
+    assert report["by_volatility"]["at_or_below_reference"]["matched"] == 1
+    assert report["dates"]["2021-03-18"]["paired_mape"]["half"] == pytest.approx(.09)
+
+
+def test_unchanged_weight_report_withholds_probabilities_for_thin_evidence():
+    from research.forecast import development
+
+    lab = development.run(None)
+    assert lab["comparison"]["probability"]["raw"]["reliability"]
+    assert lab["comparison"]["scenarios"]["pool"]["by_date"]
+    assert lab["comparison"]["scenarios"]["pool"]["inverse"]["mape"] >= 0
+    assert lab["decision"]["probability_supported"] in (False, None)
+    assert not lab["decision"]["eligible_for_release"]
+
+
+def test_reference_includes_settled_outcomes_even_when_no_prior_blend_was_possible():
+    data = dataset()
+    cut = "2023-03-17"
+    ends = {(r["symbol"], r["cut"]): r["actual"] for r in data["outcomes"] if r["end"] < cut}
+    rows = [r for r in data["rows"] if r["end"] < cut]
+    rises = sum(ends[r["symbol"], r["cut"]] > r["price"] for r in rows)
+    run = experiment.evaluate(data, [cut], development=True)
+    assert run["cases"][0]["rise"]["reference"] == rises / len(rows)
+
+
+def test_forests_are_independent_of_other_test_stocks():
+    data = dataset()
+    cut = "2023-03-17"
+    original = experiment.evaluate(data, [cut], development=True)
+    data["rows"] = [r for r in data["rows"] if r["cut"] != cut or r["symbol"] == "EXAMPLE-01"]
+    single = experiment.evaluate(data, [cut], development=True)
+    assert original["cases"][0]["scenarios"] == single["cases"][0]["scenarios"]
+
+
+def test_date_scenario_mass_is_shared_by_issuer_not_number_of_share_classes():
+    from research.forecast import scenarios
+    rows = [dict(end="a", issuer=i, symbol=s) for i, s in (("X", "A"), ("X", "B"), ("Y", "C"))]
+    rows.append(dict(end="b", issuer="X", symbol="A"))
+    assert scenarios.date_weights(rows) == pytest.approx([.25, .25, .5, 1.])
+
+
+def test_calendar_warmup_has_no_lag_before_coverage():
+    data = dataset()
+    original = data["rows"][0]
+    data["rows"] = [dict(original, cut="2013-03-18", end="2013-06-28")]
+    data["outcomes"] = []
+    result = experiment.evaluate(data, ["2013-03-18"], development=True)
+    assert result["cases"][0]["predictions"]["half"]["point"] is None
+
+
+def test_bad_volatility_is_rejected_before_it_can_enter_a_reference():
+    data = dataset()
+    data["rows"][0]["features"]["vol"] = -.1
+    with pytest.raises(ValueError, match="volatility"):
+        experiment.evaluate(data, ["2021-03-18"], development=True)
+    assert models.volatility_discount(1e200, .2, 63) == 0.
+
+
+def test_failed_component_preserves_the_blend_and_withholds_dependent_arms():
+    row = dict(price=100, cut="2020-03-18", features={"vol": .2})
+    forecast = dict(blend=dict(point=100), tree=dict(point=None, failed=True), expanded=dict(point=100),
+                    ar=dict(point=100))
+    traces = models.development_window([dict(row, end="2019-12-31")], [row], [], [forecast], {})
+    assert traces == [None]
+    assert forecast["blend"]["point"] == 100
+    assert forecast["half"]["failed"] and forecast["half"]["point"] is None
+
+
+def test_favorable_blocks_cannot_hide_a_single_date_or_issuer_driver():
+    from research.forecast import development
+    rows = [pair("A", 110, 110, .82), pair("B", 94, 110, .82, cut="2021-06-18")]
+    block = metrics.development_summary(rows)
+    assert block["models"]["half"]["mape"] < block["models"]["incumbent"]["mape"]
+    assert development.decision([block, block])["half_beats_incumbent"] is False
+
+
+def test_probability_screen_compares_clipping_only_when_it_changes_the_order():
+    from research.forecast import development
+    def score(loss):
+        return dict(by_date=dict.fromkeys(range(4), loss), review=dict(pending=0, unavailable=0),
+                    reliability=[dict(n=30, predicted=.5, observed=.5)])
+
+    orders = dict(raw=.7, capped=.7, factor=.5, volatility=.6, blend=.7)
+    scores = dict(reference=score(.25), factor=score(.23), raw=score(.18), capped=score(.20))
+    block = dict(matched=30, dates={k: dict(n=1, extra_vs_incumbent=dict(up=1)) for k in range(4)},
+                 probability=scores, by_volatility=dict(
+                     quiet=dict(ordering=orders), active=dict(ordering=dict(orders, capped=.55))),
+                 sensitivity=dict(positive_without_any_date=True, positive_without_any_issuer=True),
+                 models={k: dict(mape=m, return_mae=m, median_ape=m) for k,m in
+                         (("flat", .3), ("incumbent", .2), ("half", .1))})
+    assert development.decision([block, block])["probability_supported"]
+    scores["raw"]["review"]["pending"] = 1
+    assert development.decision([block, block])["probability_supported"] is None
+    scores["raw"]["review"]["pending"] = 0
+    scores["raw"]["reliability"][0]["observed"] = .95
+    assert not development.decision([block, block])["probability_supported"]
+
+
+def test_development_compares_feedback_and_window_controls_on_matched_rows():
+    from research.forecast import development
+    study = development.run(None)
+    for block in study["blocks"]:
+        for key in ("feedback_vs_historical_bias", "window_midpoint_vs_recent"):
+            comparison = block["windows"][key]
+            assert comparison["n"] == block["matched"]
+            assert comparison["model"]["return_mae"] is not None
+            assert comparison["control"]["return_mae"] is not None
+
+
+def test_a_legacy_reconstruction_cannot_be_promoted_by_adding_identifiers():
+    from research.forecast import development
+
+    data = dict(dataset(), mode="reconstruction", purpose="development", identity_breaks={})
+    for row in data["rows"]:
+        row.update(instrument=row["symbol"], issuer=row["symbol"], observed_cut=row["cut"])
+        data["identity_breaks"][row["symbol"]] = []
+    for o in data["outcomes"]:
+        o["observed_end"] = o["end"]
+    with pytest.raises(ValueError, match="as_of"):
+        development.check_inputs(data)
+
+
+def test_unsupported_group_cannot_change_a_supported_weight():
+    from research.forecast import transfer
+
+    def case(i, end):
+        return dict(symbol=str(i), issuer=str(i), end=end, price=100., actual=110. if i < 5 else 30.,
+                    predictions={"blend": {"point": 110.}},
+                    stages=dict(volatility=(.14 if i < 5 else 1.5), sessions=63))
+
+    history = [case(i, day) for day in range(6) for i in range(6)]
+    point = dict(volatility=.14, reference=.12, blend=1.1, capped=1.09, sessions=63)
+    baseline, = transfer.window(history, [dict(price=100.)], [point])
+    assert baseline["supported"]
+    assert baseline["weighted"] == pytest.approx(110)
+    for r in history:
+        if r["issuer"] == "5":
+            r["actual"] = 200
+    assert transfer.window(history, [dict(price=100.)], [point])[0]["weighted"] == baseline["weighted"]
+
+
+def test_training_extension_holds_underlying_points_and_control_dates_fixed():
+    data = dataset()
+    cuts = ["2024-03-18", "2024-06-18"]
+    source = experiment.evaluate(data, cuts, development=True)
+    for row in data["rows"]:
+        row["extension"] = row["symbol"] == "EXAMPLE-08"
+    changed = experiment.evaluate(data, cuts, development=True)
+    for a, b in zip(source["cases"], changed["cases"], strict=True):
+        assert a["predictions"]["blend"] == b["predictions"]["blend"]
+        assert b["transfer"]["original"]["issuers"] == 7
+        assert b["transfer"]["issuers"] == 8
+        assert b["transfer"]["original"]["fixed_reference"] == b["transfer"]["fixed_reference"]
+        assert b["transfer"]["original"]["ends"] == b["transfer"]["ends"]
+        assert b["transfer"]["validation"]["equal"] > 0
+
+
+def test_transfer_reports_prediction_error_of_the_weighted_validation_not_just_the_fit():
+    from research.forecast import development
+    results = development.run(None)["comparison"]["transfer"]
+    assert results["validation"]["dates"] == 8
+    assert results["validation"]["equal_mae"] >= 0
+    assert results["validation"]["weighted_mae"] >= 0

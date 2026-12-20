@@ -1,10 +1,11 @@
 """Deterministic, post-outcome scoring for Forecast Lab."""
 
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from math import isfinite, sqrt
-from statistics import fmean, median, stdev
+from statistics import correlation, fmean, median, stdev
 
-from .models import CONTROLS
+from .models import CONTROLS, DEVELOPMENT
 
 _UNSCORED = ("missing", "pending", "failed", "expired", "abstained")
 
@@ -304,3 +305,116 @@ def summarize(cases: list[dict]) -> dict:
         "conditions": conditions, "matched": matched,
         "learning": _learning(cases, matched),
     }
+
+
+def _orders(up, down):
+    """Count correctly and incorrectly ordered pairs without a quadratic matrix."""
+    down = sorted(down)
+    wins = sum(bisect_left(down, x) for x in up)
+    losses = sum(len(down) - bisect_right(down, x) for x in up)
+    total = len(up) * len(down)
+    return wins, losses, .5 + (wins - losses) / (2 * total) if total else None
+
+
+def _budget_hits(scores, rises, count):
+    if not count:
+        return 0.
+    boundary = sorted(scores, reverse=True)[count - 1]
+    share = (count - sum(x > boundary for x in scores)) / scores.count(boundary)
+    return sum(1. if x > boundary else share if x == boundary else 0.
+               for x, up in zip(scores, rises, strict=True) if up)
+
+
+def _separation(rows, *, flats=False):
+    up = [r for r in rows if r["actual"] > r["price"]]
+    down = [r for r in rows if r["actual"] < r["price"] or (flats and r["actual"] == r["price"])]
+    result = {}
+    for key in ("blend", "raw", "capped", "factor", "volatility"):
+        def values(group):
+            for r in group:
+                value = r["stages"][key]
+                if value is not None:
+                    yield -value if key == "volatility" else value
+
+        result[key] = _orders(list(values(up)), list(values(down)))
+    ties = dict(wins=result["raw"][0] - result["capped"][0],
+                losses=result["raw"][1] - result["capped"][1])
+    return {k: order[2] for k, order in result.items()}, ties
+
+
+def _development_date(rows):
+    ordering, new_ties = _separation(rows)
+    actual = [r["actual"] / r["price"] for r in rows]
+    rises = [r["actual"] > r["price"] for r in rows]
+    ratios = {name: [r["stages"][name] for r in rows] for name in ("blend", "capped")}
+    ratios["half"] = [r["predictions"]["half"]["point"] / r["price"] for r in rows]
+    budget = sum(x > 1 for x in ratios["half"])
+    calls = dict(budget=budget, half_hits=sum(x > 1 and up for x, up in zip(ratios["half"], rises)),
+                 blend_hits=_budget_hits(ratios["blend"], rises, budget),
+                 incumbent_hits=_budget_hits(ratios["capped"], rises, budget),
+                 original_hits=sum(x > 1 and up for x, up in zip(ratios["capped"], rises)))
+    ranks = {name: correlation(x, actual, method="ranked") if len(set(x)) > 1 and len(set(actual)) > 1 else None
+             for name, x in ratios.items()}
+    result = dict(n=len(rows), ordering=ordering, new_ties=new_ties, calls=calls, rank_correlation=ranks,
+                  including_flats=_separation(rows, flats=True)[0],
+                  paired_mape={name: _mean(abs(errors(r, name)["percentage"]) for r in rows)
+                               for name in ("flat", "blend", *DEVELOPMENT)})
+    for base in ("incumbent", "protected"):
+        extra = dict(up=0, down=0, flat=0)
+        for r in rows:
+            if r["predictions"][base]["point"] <= r["price"] < r["predictions"]["half"]["point"]:
+                extra[_sign(r["actual"], r["price"])] += 1
+        result["extra_vs_" + base] = extra
+    return result
+
+
+def _sensitivity(rows):
+    result = {}
+    for field in ("cut", "issuer"):
+        contribution = Counter()
+        for r in rows:
+            contribution[r.get(field, r["symbol"])] += _gain(r, "half", "incumbent")
+        label = "date" if field == "cut" else "issuer"
+        net = contribution.total()
+        result["positive_without_any_" + label] = (
+            net > max(contribution.values()) if len(contribution) > 1 else None)
+        result["largest_" + label + "_share"] = max(contribution.values()) / net if net > 0 else None
+    return result
+
+
+def _band(row):
+    vol, ref = row["stages"]["volatility"], row["stages"].get("reference")
+    if vol is None or ref is None:
+        return "unknown"
+    return "above_reference" if vol > ref else "at_or_below_reference"
+
+
+def development_summary(cases):
+    """Same-row comparisons only. This never qualifies or promotes a candidate."""
+    arms = ("flat", "blend", *DEVELOPMENT)
+    rows = [r for r in cases if all(_status(r, k)[0] == "scored" for k in arms)]
+    models = {k: dict(**_prices(rows, k), **_directions(rows, k),
+                      return_mae=_mean(abs(errors(r, k)["return_error"]) for r in rows)) for k in arms}
+    periods = {r["cut"]: [] for r in cases}
+    bands = defaultdict(list)
+    lost = dict(floor=0, above=0)
+    for r in rows:
+        periods[r["cut"]].append(r)
+        bands[_band(r)].append(r)
+        trace = r["stages"]
+        if trace["blend"] > 1 >= trace["capped"] and r["actual"] > r["price"]:
+            lost["floor" if trace["capped"] == .65 else "above"] += 1
+    dates = {cut: _development_date(group) for cut, group in periods.items()}
+    by_volatility = {}
+    for band, group in bands.items():
+        within = [_separation([r for r in period if _band(r) == band])[0] for period in periods.values()]
+        by_volatility[band] = dict(
+            matched=len(group), comparison=_comparison(group, "half", "incumbent"),
+            ordering={k: _mean(d[k] for d in within if d[k] is not None) for k in within[0]})
+    ordering = {key: _mean(d["ordering"][key] for d in dates.values() if d["ordering"][key] is not None)
+                for key in ("blend", "raw", "capped", "factor", "volatility")}
+    return dict(attempted=len(cases), matched=len(rows), models=models, dates=dates,
+                ordering=ordering, lost_rises=lost, by_volatility=by_volatility, sensitivity=_sensitivity(rows),
+                floor_hits=sum(r["stages"]["capped"] == .65 for r in rows),
+                floor_contribution=_rate(sum(_gain(r, "half", "after_cap")
+                                             for r in rows if r["stages"]["raw"] < .65), len(rows)))

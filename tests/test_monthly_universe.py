@@ -51,7 +51,8 @@ def test_window_uses_last_session_and_includes_both_opens():
     assert len(period["days"]) == 21
     assert window("2024-11-29")["cutoff"] == "2024-11-29T23:00:00Z"
     assert window("2024-06-28")["cutoff"] == "2024-06-28T22:00:00Z"
-    for invalid in ("2024-12-30", "2024-11-30", "2027-12-31"):
+    assert window("2027-12-31")["first"] == "2028-01-03"
+    for invalid in ("2024-12-30", "2024-11-30", "2028-12-29"):
         with pytest.raises(ValueError):
             window(invalid)
 
@@ -97,7 +98,7 @@ def test_execution_bars_freeze_each_session_at_1800_new_york(mode):
 @pytest.mark.parametrize("invalid", [
     dict(version=True), dict(mode="live"), dict(reviewed=1), dict(use=False),
     dict(retain=False), dict(inactive_covered=1), dict(locator=" "), dict(source=None),
-    dict(bars=[bar("2025-01-09")]), dict(bars=[bar("2028-01-03")]),
+    dict(bars=[bar("2025-01-09")]), dict(bars=[bar("2029-01-03")]),
     dict(bars=[bar("2024-11-29", available_at="2024-11-29T17:59:59Z")]),
     dict(bars=[bar(CUT, retrieved_at="2024-12-31T20:59:59Z")]),
     dict(bars=[bar(CUT, retrieved_at="2024-12-31T23:00:00")]),

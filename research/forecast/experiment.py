@@ -6,7 +6,7 @@ from operator import itemgetter
 from ..journal import canonical
 from ..market_calendar import day
 from ..market_review import instant
-from . import evidence, metrics, models
+from . import direction, evidence, metrics, models, scenarios, transfer
 
 case_key = itemgetter("symbol", "cut")
 
@@ -123,7 +123,9 @@ def verify_cases(data: dict, cuts: list[str], cases: list[dict], *, legacy=False
 
 
 def evaluate(data: dict, cuts: list[str], *, progress=None, holdout=False, include_attributions=True,
-             legacy=False) -> dict:
+             legacy=False, development=False) -> dict:
+    if development and legacy:
+        raise ValueError("Legacy receipts cannot be development runs.")
     groups, outcomes, through, versions = _panel(data, cuts, legacy)
     samples, results, windows = [], [], []
     for cut in sorted(groups):
@@ -140,9 +142,19 @@ def evaluate(data: dict, cuts: list[str], *, progress=None, holdout=False, inclu
                        else r.get("reason")) for r in rows]
         details = {} if cut in cuts and not legacy else None
         fitted, strict = models.forecast_window(eligible, inputs, history, details=details)
-        for row, prediction, candidate in zip(rows, fitted, strict, strict=True):
+        if development:
+            traces = models.development_window(eligible, inputs, history, fitted, details)
+            if cut in cuts:
+                probabilities = direction.window(history, traces)
+                distributions = scenarios.window(eligible, inputs)
+                transfers = transfer.window(history, inputs, traces)
+        for i, (row, prediction, candidate) in enumerate(zip(rows, fitted, strict, strict=True)):
             outcome = outcomes.get(case_key(row))
             case = _join(row, prediction, outcome, through)
+            if development:
+                case["stages"] = traces[i]
+                case["issuer"] = row.get("issuer", row["symbol"])
+                case["extension"] = row.get("extension", False)
             if case["status"] != "abstained" and (not holdout or cut < cuts[0]):
                 replaced = None
                 for actual, available in reversed(versions.get(case_key(row), [])):
@@ -153,6 +165,17 @@ def evaluate(data: dict, cuts: list[str], *, progress=None, holdout=False, inclu
                         samples.append(sample)
                     replaced = available
             if cut in cuts:
+                if development:
+                    case["rise"] = probabilities[i]
+                    case["transfer"] = transfers[i]
+                    distributions_i = distributions[i] if traces[i] else {}
+                    case["scenarios"] = {k: {field: value for field, value in dist.items()
+                                              if field not in ("gross", "mass", "spread")}
+                                         for k, dist in distributions_i.items()}
+                    case["scenario_losses"] = {}
+                    if case["status"] == "resolved" and case["challenger_eligible"]:
+                        case["scenario_losses"] = {k: scenarios.loss(dist, case["actual"]/case["price"])
+                                                   for k, dist in distributions_i.items()}
                 results.append(case)
         if cut in cuts:
             windows.append(dict(cut=cut, training=len(eligible), calibration=len(history),
@@ -162,4 +185,5 @@ def evaluate(data: dict, cuts: list[str], *, progress=None, holdout=False, inclu
             if progress:
                 progress(len(windows), len(cuts))
     _attach_references(data, outcomes, results, include_attributions)
-    return dict(cases=results, summary=score(results), manifest=models.manifest(), windows=windows)
+    return dict(cases=results, summary=score(results), manifest=models.manifest(development=development),
+                windows=windows)

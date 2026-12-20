@@ -70,6 +70,76 @@ exposure before fitting. On success select the new dataset in the lab.
 Do not publish these files or the resulting study. This fixed watchlist
 excludes non-survivors and uses potentially revised price histories.
 
+## Quarterly development comparison
+
+```powershell
+# Eight settled dates from the fictional example:
+$study = python -m research.forecast develop | ConvertFrom-Json
+$study.decision
+$study.comparison.models.half
+$study.comparison.dates
+# An existing completed development run, using the same --db as its parent:
+python -m research.forecast develop $id --split 2026-12-18 --details
+```
+
+`develop` returns JSON without registering a forecast or modifying the parent.
+`--details` includes individual points and errors. Keep output private.
+The default split is the middle signal date; `--split` sets the first date of
+block two. Choose dates before inspecting outcomes. Preprocessing and training
+expand by whole date, using only versions settled before the decision.
+
+Use only completed `run` receipts with at least two signal dates. Real
+comparisons require a separately designated training panel with reviewed
+`as_of` evidence, `purpose: "development"` on the dataset and stable
+`instrument` and `issuer` identifiers per row. Exclude all previous test
+companies and reserved periods. A ticker or current list of companies cannot
+establish historical membership. Reconstructions, reservations, claimed
+holdouts and shadow receipts are not new development evidence. Check
+membership, exact-session closes, nontrading days, corporate actions and
+historical filing versions independently before relying on real comparisons.
+The command does not acquire or certify that data.
+
+### Reading the comparison
+
+- The opt-in v2 manifest preserves the standard v1 service and saved receipts.
+  For starting price S, blend B and volatility multiplier D, `incumbent` clips
+  B×D to 65–135% of S. `half` clips B×(1+D)/2. `after_cap` averages B and
+  the clipped incumbent. `protected` clips S/2+D×(B−S/2). A missing blend
+  withholds the alternatives. `omit_*` keeps half unchanged and assigns
+  one quarter to each remaining component. All still require the full blend.
+- `comparison` and `blocks` give matched price errors as fractions, rise/fall
+  recall, same-date ordering with half credit for ties, equal-budget hits and
+  concentration. A positive `floor_contribution` favors `half`. The window
+  controls compare four mature dates with expanding history. Feedback uses
+  half the signed error from exactly two issuances earlier; both feedback
+  controls default to zero adjustment when that lag is missing.
+- `transfer` compares learned interpolation weights with fixed and expanding
+  volatility medians. Mark all rows of additional training issuers with
+  `extension: true` for a comparison against the original panel on common
+  dates, holding the base forecasts fixed. The first four settled prediction
+  dates define the anchor. The latest four dates' volatility mix is a proxy
+  for the target mix. Four mature dates and four effective issuers are
+  required before weight capping. Unsupported rows retain the incumbent
+  and are also compared with an unchanged-price fallback. `validation` shows
+  the mean absolute miss when using past losses to estimate later MAPE.
+- `scenarios` compares an equal-date pool, volatility quartiles and a seeded
+  quantile forest. Ordinary and inverse-weighted medians change only the
+  price decision. The original probabilities score the full distribution
+  (CRPS), rises and losses of at least half (Brier). `probability` separately
+  compares monotone rise curves with settled training frequency and reports
+  bounds on possible completions. These are not confidence intervals.
+- `decision` is a development screen. It checks both periods separately;
+  no period with missing dates can establish improvement. `null` means
+  insufficient evidence. No result authorizes activation or a trade.
+
+Before proposing replacement, freeze a candidate and compare on two unused
+years, each with 100 distinct new issuers, four dates, at least 380/400
+identical matches, at least 10% relative MAPE improvement over the matched
+blend, no loss to unchanged and lower MAPE than the incumbent. Require
+median absolute percentage and mean absolute return errors no worse than
+unchanged for general price accuracy. [Owner approval](adr/0001-owner-approved-improvements.md)
+remains separate.
+
 ## Other confirmed actions
 
 These use the same `preview` and `confirm` operations. Only `run` and

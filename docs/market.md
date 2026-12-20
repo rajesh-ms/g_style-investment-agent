@@ -81,7 +81,7 @@ is a complete template. Exact fields (example values; replace the hashes):
   desk**. For `mode: "as_of"` specify reviewed publication evidence and a
   UTC publication timestamp on every observation, no earlier than close.
   Use `YYYY-MM-DDTHH:MM:SSZ` (or `+00:00`, optional 1–6 fractional digits).
-- The offline XNYS schedule covers **2013–2027**, including holidays,
+- The offline XNYS schedule covers **2013–2028**, including holidays,
   exceptional closures and 13:00 New York early closes. Outside that range
   the reader refuses to guess. Both coverage endpoints must be sessions.
   Provide every session in the inclusive declared coverage for each

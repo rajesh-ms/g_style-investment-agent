@@ -317,7 +317,7 @@ def _suppress_singletons(summary):
     for scenario in summary["scenarios"].values():
         for period in scenario["by_date"].values():
             if period["issuers"] < 2:
-                scenario.update(brier=None, severe_brier=None)
+                scenario.update(crps=None, brier=None, severe_brier=None)
                 period["severe_brier"] = None
 
 

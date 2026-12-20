@@ -446,6 +446,10 @@ def test_probability_and_scenario_scores_count_their_own_contributing_issuers(tm
     assert first["scenarios"]["pool"]["brier"] is None
     assert first["scenarios"]["pool"]["by_date"][cuts[0]]["severe_brier"] is None
     assert later["scenarios"]["pool"]["brier"] is not None
+    for name in ("pool", "quartile", "forest"):
+        assert first["scenarios"][name]["crps"] is None
+        assert report["comparison"]["scenarios"][name]["crps"] is None
+        assert later["scenarios"][name]["crps"] is not None
     assert first["windows"]["recent"]["model"]["brier"] is None
     assert later["windows"]["recent"]["model"]["brier"] is not None
     assert report["comparison"]["windows"]["recent"]["model"]["brier"] is None

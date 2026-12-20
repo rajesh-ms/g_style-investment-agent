@@ -174,15 +174,21 @@ def _gain(case, model, control):
     return abs(errors(case, control)["percentage"]) - abs(errors(case, model)["percentage"])
 
 
-def _comparison(rows, model, control):
+def _comparison(rows, model, control, *, suppress_singletons=False):
     probabilities = [r for r in rows if _probability(r, model) is not None
                      and _probability(r, control) is not None]
+    # A pooled loss and one visible block can reveal the other block by subtraction.
+    contributors = defaultdict(set)
+    if suppress_singletons:
+        for r in probabilities:
+            contributors[r["cut"]].add(r.get("issuer", r["symbol"]))
+    disclose = all(len(issuers) >= 2 for issuers in contributors.values())
 
     def side(name):
         return {
             **_prices(rows, name), **_directions(rows, name),
             "brier": _mean((_probability(r, name) - (r["actual"] > r["price"])) ** 2
-                           for r in probabilities),
+                           for r in probabilities) if disclose else None,
         }
 
     gains = [_gain(r, model, control) for r in rows]
@@ -462,7 +468,7 @@ def development_summary(cases):
     for band, group in bands.items():
         within = [_separation([r for r in period if _band(r) == band])[0] for period in periods.values()]
         by_volatility[band] = dict(
-            matched=len(group), comparison=_comparison(group, "half", "incumbent"),
+            matched=len(group), comparison=_comparison(group, "half", "incumbent", suppress_singletons=True),
             ordering={k: _mean(d[k] for d in within if d[k] is not None) for k in within[0]})
     ordering = {key: _mean(d["ordering"][key] for d in dates.values() if d["ordering"][key] is not None)
                 for key in ("blend", "raw", "capped", "factor", "volatility")}

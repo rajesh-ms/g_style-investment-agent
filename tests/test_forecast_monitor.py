@@ -2,6 +2,8 @@ import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import pytest
+
 from research.forecast.__main__ import main
 from research.forecast.service import Lab
 from research.journal import Journal
@@ -24,6 +26,31 @@ def test_monitor_never_treats_practice_or_reservations_as_market_results(tmp_pat
     assert "stale" in result["alerts"]
     assert "cases" not in result
     assert lab.ledger.records() == before
+
+
+def test_monitor_skips_completed_runs_with_no_development_targets(tmp_path):
+    from research.forecast import example, monitor
+    lab = Lab(Journal(tmp_path / "study.db"))
+    training = example.dataset()
+    for row in training["rows"]:
+        row["extension"] = True
+    draft = dict(action="run", dataset_id=lab.ingest(training), cuts=["2024-03-18", "2024-06-18"])
+    lab.submit(draft, lab.preview(draft)["preview_digest"], str(uuid4()))
+    assert monitor.check(lab, practice=True)["status"] == "no_evidence"
+    older = dict(action="run", dataset_id="example", cuts=["2023-03-17", "2023-06-16"])
+    receipt = lab.submit(older, lab.preview(older)["preview_digest"], str(uuid4()))
+    assert monitor.check(lab, practice=True)["parent"] == receipt["digest"]
+
+
+def test_monitor_does_not_mistake_a_broken_evaluation_for_no_evidence(tmp_path):
+    from research.forecast import example, monitor
+    lab = Lab(Journal(tmp_path / "study.db"))
+    data = example.dataset()
+    data["rows"][0]["features"]["vol"] = -1.
+    draft = dict(action="run", dataset_id=lab.ingest(data), cuts=["2024-03-18", "2024-06-18"])
+    lab.submit(draft, lab.preview(draft)["preview_digest"], str(uuid4()))
+    with pytest.raises(ValueError, match="volatility"):
+        monitor.check(lab, practice=True)
 
 
 def test_monitor_flags_deterioration_without_calling_pending_outcomes_losses():

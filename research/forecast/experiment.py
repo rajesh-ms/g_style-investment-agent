@@ -11,6 +11,10 @@ from . import direction, evidence, metrics, models, scenarios, transfer
 case_key = itemgetter("symbol", "cut")
 
 
+class IneligiblePanel(ValueError):
+    """A valid receipt that cannot be used for this development comparison."""
+
+
 def _errors(case):
     return {m: metrics.errors(case, m) for m in case["predictions"]}
 
@@ -133,9 +137,9 @@ def evaluate(data: dict, cuts: list[str], *, progress=None, holdout=False, inclu
             role = row.get("extension", False)
             issuer = row.get("issuer", row["symbol"])
             if type(role) is not bool or roles.setdefault(issuer, role) != role:
-                raise ValueError("A training-only issuer must keep one role across dates and share classes.")
+                raise IneligiblePanel("A training-only issuer must keep one role across dates and share classes.")
         if any(all(r.get("extension") for r in groups[cut]) for cut in cuts):
-            raise ValueError("Each evaluation date needs a target issuer.")
+            raise IneligiblePanel("Each evaluation date needs a target issuer.")
     samples, results, windows = [], [], []
     for cut in sorted(groups):
         if cut > cuts[-1]:

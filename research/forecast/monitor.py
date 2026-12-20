@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from . import dates, development, ledger
+from . import dates, development, experiment, ledger
 
 
 def assess(study, now):
@@ -40,11 +40,9 @@ def check(lab, *, practice=False):
     for entry in sorted(candidates, key=lambda r: (r["request"]["cuts"][-1], r["finished_at"]), reverse=True):
         if ledger.seen(entries, entry["request"]["cuts"], space=space):
             continue
-        data = lab.data(entry["dataset_id"])
         try:
-            development.check_panel(data, entry["request"]["cuts"])
-        except ValueError:
+            study = development.run(lab, entry["id"])
+        except experiment.IneligiblePanel:
             continue
-        study = development.run(lab, entry["id"])
         return dict(assess(study, lab.ledger.clock()), parent=study["parent"])
     return dict(status="no_evidence", space=space, alerts=["no_eligible_receipt"])

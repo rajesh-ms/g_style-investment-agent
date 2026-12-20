@@ -64,9 +64,10 @@ def window(history, traces):
     return result
 
 
-def review(cases, key):
+def review(cases, key, *, suppress_singletons=False):
     """Bounds on possible completions, not a confidence interval."""
     periods = defaultdict(list)
+    contributors = defaultdict(set)
     pending = unavailable = 0
     for r in cases:
         p, base = r["rise"].get(key), r["rise"].get("reference")
@@ -74,6 +75,8 @@ def review(cases, key):
                 or r["status"] not in ("resolved", "pending")):
             unavailable += 1
             continue
+        if suppress_singletons:
+            contributors[r["cut"], r["status"]].add(r["issuer"])
         if r["status"] == "pending":
             pending += 1
             outcomes = (0, 1)
@@ -85,5 +88,11 @@ def review(cases, key):
     lower = upper = None
     if not unavailable and bounds:
         lower, upper = (fmean(column) for column in zip(*bounds.values()))
+    investigate = lower is not None and lower > 0
+    # Subtracting the two bounds isolates the pending contribution.
+    for (cut, _), issuers in contributors.items():
+        if len(issuers) < 2:
+            bounds.pop(cut, None)
+            lower = upper = None
     return dict(lower=lower, upper=upper, dates=bounds, pending=pending, unavailable=unavailable,
-                investigate=lower is not None and lower > 0)
+                investigate=investigate)

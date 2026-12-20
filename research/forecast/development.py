@@ -21,10 +21,13 @@ def check_claims(rows, cuts, path):
     except sqlite3.Error as exc:
         raise ValueError("A readable historical trial ledger is required.") from exc
     tickers = set(issuers.values())
+    spellings = {}
     for row in rows:
         cik = row["issuer"].removeprefix("CIK")
         if not cik.isascii() or not cik.isdigit() or not 0 < int(cik) < 10**10:
             raise ValueError("Expected a numeric SEC issuer identity.")
+        if spellings.setdefault(int(cik), row["issuer"]) != row["issuer"]:
+            raise ValueError("Use one representation of each numeric CIK across all share classes.")
         if int(cik) in issuers or row["symbol"] in tickers:
             raise ValueError("Previously tested company.")
         year = int(row["end"][:4])
@@ -64,8 +67,9 @@ def _probability(cases):
     by_date = defaultdict(list)
     for row in cases:
         if (row["status"] == "resolved" and row["challenger_eligible"]
-                and all(k in row["rise"] for k in direction.SCORES)):
+                and all(row["rise"].get(k) is not None for k in ("reference", *direction.SCORES))):
             by_date[row["cut"]].append(row)
+    singletons = {cut for cut, rows in by_date.items() if len({r["issuer"] for r in rows}) < 2}
     result = {}
     for key in ("reference", *direction.SCORES):
         losses = {cut: fmean((r["rise"][key] - (r["actual"] > r["price"]))**2 for r in rows)
@@ -79,8 +83,8 @@ def _probability(cases):
                             observed=fmean(r["actual"] > r["price"] for r in group))
                        for _, group in sorted(bands.items())]
         result[key] = dict(brier=fmean(losses.values()) if losses else None, by_date=losses,
-                           reliability=reliability,
-                           review=direction.review(cases, key))
+                           reliability=reliability, singletons=singletons,
+                           review=direction.review(cases, key, suppress_singletons=True))
     return result
 
 
@@ -99,6 +103,7 @@ def _scenarios(rows):
         for r in observations:
             groups[r["cut"]].append(r)
         errors["by_date"] = {cut: dict(n=len(group),
+                                       issuers=len({r["issuer"] for r in group}),
                                        events=sum(r["actual"]/r["price"] <= .5 for r in group),
                                        severe_brier=fmean(r["scenario_losses"][name]["severe_brier"]
                                                          for r in group))
@@ -143,7 +148,7 @@ def _scenario_screen(blocks):
 
 
 def _paired(rows, name, base):
-    pair = metrics._comparison(rows, name, base)
+    pair = metrics._comparison(rows, name, base, suppress_singletons=True)
     pair["sensitivity"] = metrics._sensitivity(rows, name, base)
     for side, key in (("model", name), ("control", base)):
         pair[side]["return_mae"] = metrics._mean(abs(metrics.errors(r, key)["return_error"]) for r in rows)
@@ -296,30 +301,18 @@ def _probability_screen(block):
     return True
 
 
-def _suppress_singletons(summary, cases):
+def _suppress_singletons(summary):
     """Even a score, with a known outcome, can disclose a single forecast."""
-    issuers = defaultdict(set)
-    for row in cases:
-        if row["rise"] and row["challenger_eligible"] and row["status"] in ("resolved", "pending"):
-            issuers[row["cut"]].add(row["issuer"])
-    thin = {cut for cut in summary["dates"] if len(issuers[cut]) < 2}
     for score in summary["probability"].values():
         score["reliability"] = [b for b in score["reliability"] if b["issuers"] >= 2]
-        if thin:
+        for cut in score.pop("singletons"):
             score["brier"] = None
-            score["review"].update(lower=None, upper=None)
-            for cut in thin:
-                score["by_date"].pop(cut, None)
-                score["review"]["dates"].pop(cut, None)
+            del score["by_date"][cut]
     for scenario in summary["scenarios"].values():
-        if thin:
-            scenario.update(brier=None, severe_brier=None)
-        for cut, period in scenario["by_date"].items():
-            if cut in thin or period["n"] < 2:
+        for period in scenario["by_date"].values():
+            if period["issuers"] < 2:
+                scenario.update(brier=None, severe_brier=None)
                 period["severe_brier"] = None
-    for pair in (*summary["windows"].values(), summary["transfer"]["fallback"]):
-        if thin or pair["probability_n"] < 2:
-            pair["model"]["brier"] = pair["control"]["brier"] = None
 
 
 def run(lab, identity=None, *, split=None, details=False):
@@ -343,7 +336,10 @@ def run(lab, identity=None, *, split=None, details=False):
         saved = lab.read(identity)
         data = lab.data(saved["dataset_id"])
         parent = saved["digest"]
-    check_panel(data, cuts)
+    try:
+        check_panel(data, cuts)
+    except ValueError as exc:
+        raise experiment.IneligiblePanel(str(exc)) from exc
     if len(cuts) < 2:
         raise ValueError("Two or more development dates required.")
     split = cuts[len(cuts)//2] if split is None else split
@@ -356,9 +352,8 @@ def run(lab, identity=None, *, split=None, details=False):
                   dataset=fingerprint(data), manifest=result["manifest"], windows=result["windows"],
                   comparison=_compare(cases), blocks=[_compare(group) for group in groups])
     report["decision"] = decision(report["blocks"])
-    _suppress_singletons(report["comparison"], cases)
-    for block, group in zip(report["blocks"], groups, strict=True):
-        _suppress_singletons(block, group)
+    for summary in (report["comparison"], *report["blocks"]):
+        _suppress_singletons(summary)
     report["settings"] = dict(scenario_trees=scenarios.TREES, depth=scenarios.DEPTH, seed=scenarios.SEED,
                               logistic_ridge=direction.RIDGE, weight_cap=transfer.WEIGHT_CAP,
                               minimum_effective_issuers=transfer.MIN_ISSUERS)

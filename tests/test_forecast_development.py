@@ -311,6 +311,11 @@ def test_claims_preflight_rejects_spent_years_tickers_and_renamed_issuers(tmp_pa
         with pytest.raises(ValueError):
             development.check_claims([dict(row, **field)], [row["cut"]], path)
     development.check_claims([row], [row["cut"]], path)
+    other_class = dict(row, symbol="FRESH.B", extension=True)
+    for alias in ("CIK0000000022", "22"):
+        with pytest.raises(ValueError, match="representation"):
+            development.check_claims([row, dict(other_class, issuer=alias)], [row["cut"]], path)
+    development.check_claims([row, dict(other_class, extension=False)], [row["cut"]], path)
     assert not (tmp_path / "claims.db-journal").exists()
 
 
@@ -386,6 +391,41 @@ def test_one_company_scores_cannot_disclose_a_withheld_probability(tmp_path):
         assert not score["review"]["dates"]
         assert block["scenarios"]["pool"]["brier"] is None
         assert block["windows"]["recent"]["model"]["brier"] is None
+        for band in block["by_volatility"].values():
+            assert band["comparison"]["model"]["brier"] is None
+
+
+def test_probability_and_scenario_scores_count_their_own_contributing_issuers(tmp_path):
+    from research.forecast import development
+    from research.forecast.service import Lab
+    from research.journal import Journal
+    lab = Lab(Journal(tmp_path / "study.db"))
+    data = dataset()
+    cuts = ["2024-03-18", "2024-06-18", "2026-09-18"]
+    for row in data["rows"]:
+        row["extension"] = row["symbol"] > "EXAMPLE-03"
+        if row["symbol"] in ("EXAMPLE-01", "EXAMPLE-02"):
+            row["issuer"] = "shared"
+        if row["symbol"] == "EXAMPLE-03" and row["cut"] == cuts[1]:
+            row["features"]["vol"] = 100.  # Zero factor: no log score, but valid scenarios.
+    data["outcomes"] = [r for r in data["outcomes"]
+                        if not (r["symbol"] == "EXAMPLE-03" and r["cut"] == cuts[0])]
+    draft = dict(action="run", dataset_id=lab.ingest(data), cuts=cuts)
+    rid = str(uuid4())
+    lab.submit(draft, lab.preview(draft)["preview_digest"], rid)
+    report = development.run(lab, rid)
+    first, later = report["blocks"]
+    score = later["probability"]["raw"]
+    assert score["brier"] is None and not score["by_date"]
+    assert cuts[1] not in score["review"]["dates"]
+    assert cuts[1] in later["probability"]["blend"]["review"]["dates"]
+    assert first["scenarios"]["pool"]["n"] == 2
+    assert first["scenarios"]["pool"]["brier"] is None
+    assert first["scenarios"]["pool"]["by_date"][cuts[0]]["severe_brier"] is None
+    assert later["scenarios"]["pool"]["brier"] is not None
+    assert first["windows"]["recent"]["model"]["brier"] is None
+    assert later["windows"]["recent"]["model"]["brier"] is not None
+    assert report["comparison"]["windows"]["recent"]["model"]["brier"] is None
 
 
 def test_no_approval_or_direction_claim_for_a_block_without_evidence():

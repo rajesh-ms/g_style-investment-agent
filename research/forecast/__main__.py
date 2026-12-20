@@ -16,6 +16,9 @@ def _read(value):
 
 
 def _command(args, lab):
+    if args.command == "monitor":
+        from . import monitor
+        return monitor.check(lab, practice=args.practice)
     if args.command == "develop":
         from . import development
         return development.run(lab, str(args.identity) if args.identity else None,
@@ -47,6 +50,8 @@ def main(argv=None):
     parser.add_argument("--db",type=Path,default=Path(os.getenv("RESEARCH_DB",".local/research.sqlite3")))
     sub=parser.add_subparsers(dest="command",required=True)
     sub.add_parser("catalog")
+    monitor = sub.add_parser("monitor", help="Check the latest eligible quarterly development run")
+    monitor.add_argument("--practice", action="store_true", help="Check only fictional receipts")
     study = sub.add_parser("develop", help="Compare quarterly price adjustments without registration")
     study.add_argument("identity", nargs="?", type=UUID, help="Completed development run; default: practice")
     study.add_argument("--split", help="First signal date of second development period")

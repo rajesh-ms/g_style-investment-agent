@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from math import isfinite, sqrt
 from statistics import correlation, fmean, median, stdev
 
-from .models import CONTROLS, DEVELOPMENT
+from .models import BLEND_COMPONENTS, CONTROLS, DEVELOPMENT
 
 _UNSCORED = ("missing", "pending", "failed", "expired", "abstained")
 
@@ -325,7 +325,7 @@ def _budget_hits(scores, rises, count):
                for x, up in zip(scores, rises, strict=True) if up)
 
 
-def _separation(rows, *, flats=False):
+def _separation(rows, *, flats=False, rounded=False):
     up = [r for r in rows if r["actual"] > r["price"]]
     down = [r for r in rows if r["actual"] < r["price"] or (flats and r["actual"] == r["price"])]
     result = {}
@@ -334,7 +334,8 @@ def _separation(rows, *, flats=False):
             for r in group:
                 value = r["stages"][key]
                 if value is not None:
-                    yield -value if key == "volatility" else value
+                    value = -value if key == "volatility" else value
+                    yield round(value, 10) if rounded else value
 
         result[key] = _orders(list(values(up)), list(values(down)))
     ties = dict(wins=result["raw"][0] - result["capped"][0],
@@ -342,8 +343,41 @@ def _separation(rows, *, flats=False):
     return {k: order[2] for k, order in result.items()}, ties
 
 
+def _transitions(rows):
+    up = [(r["stages"], _band(r)) for r in rows if r["actual"] > r["price"]]
+    down = [(r["stages"], _band(r)) for r in rows if r["actual"] < r["price"]]
+    cross = dict.fromkeys(("blend", "raw", "capped"), 0.)
+    pairs = 0
+    lost = gained = 0
+    for a, group in up:
+        for b, other in down:
+            lost += a["blend"] > b["blend"] and a["raw"] < b["raw"]
+            gained += a["blend"] < b["blend"] and a["raw"] > b["raw"]
+            if group != other and "unknown" not in (group, other):
+                pairs += 1
+                for k in cross:
+                    cross[k] += .5 if a[k] == b[k] else float(a[k] > b[k])
+    return dict(lost=lost, gained=gained), {k: _rate(v, pairs) for k, v in cross.items()}
+
+
+def _omission(rows, component):
+    key = "omit_" + component
+    erased = 0
+    for row in rows:
+        trace = row["stages"]
+        raw = trace.get("omitted_raw", {}).get(component)
+        if raw is not None and raw != trace["raw"] and max(raw, trace["raw"]) <= .65:
+            erased += 1
+    return dict(
+        erased_by_clipping=erased,
+        mape_delta=_mean(_gain(r, "incumbent", key) for r in rows),
+        return_mae_delta=_mean(abs(errors(r, key)["return_error"]) -
+                               abs(errors(r, "incumbent")["return_error"]) for r in rows))
+
+
 def _development_date(rows):
     ordering, new_ties = _separation(rows)
+    reversals, cross = _transitions(rows)
     actual = [r["actual"] / r["price"] for r in rows]
     rises = [r["actual"] > r["price"] for r in rows]
     ratios = {name: [r["stages"][name] for r in rows] for name in ("blend", "capped")}
@@ -356,6 +390,8 @@ def _development_date(rows):
     ranks = {name: correlation(x, actual, method="ranked") if len(set(x)) > 1 and len(set(actual)) > 1 else None
              for name, x in ratios.items()}
     result = dict(n=len(rows), ordering=ordering, new_ties=new_ties, calls=calls, rank_correlation=ranks,
+                  discount_reversals=reversals, cross_group=cross, rounded_ordering=_separation(rows, rounded=True)[0],
+                  omissions={"omit_" + k: _omission(rows, k) for k in BLEND_COMPONENTS},
                   including_flats=_separation(rows, flats=True)[0],
                   paired_mape={name: _mean(abs(errors(r, name)["percentage"]) for r in rows)
                                for name in ("flat", "blend", *DEVELOPMENT)})
@@ -368,12 +404,12 @@ def _development_date(rows):
     return result
 
 
-def _sensitivity(rows):
+def _sensitivity(rows, name="half", control="incumbent"):
     result = {}
     for field in ("cut", "issuer"):
         contribution = Counter()
         for r in rows:
-            contribution[r.get(field, r["symbol"])] += _gain(r, "half", "incumbent")
+            contribution[r.get(field, r["symbol"])] += _gain(r, name, control)
         label = "date" if field == "cut" else "issuer"
         net = contribution.total()
         result["positive_without_any_" + label] = (
@@ -389,12 +425,29 @@ def _band(row):
     return "above_reference" if vol > ref else "at_or_below_reference"
 
 
+def _interval(rows, name):
+    widths = []
+    below = above = 0
+    for row in rows:
+        p = row["predictions"][name]
+        lo, mid, hi = (p.get(k) for k in ("bear", "base", "bull"))
+        if all(map(_price, (lo, mid, hi))) and lo <= mid <= hi:
+            widths.append((hi - lo) / row["price"])
+            below += row["actual"] < lo
+            above += row["actual"] > hi
+    n = len(widths)
+    return dict(n=n, below=below, above=above, coverage=_rate(n-below-above, n), relative_width=_mean(widths))
+
+
 def development_summary(cases):
     """Same-row comparisons only. This never qualifies or promotes a candidate."""
     arms = ("flat", "blend", *DEVELOPMENT)
     rows = [r for r in cases if all(_status(r, k)[0] == "scored" for k in arms)]
-    models = {k: dict(**_prices(rows, k), **_directions(rows, k),
+    models = {k: dict(**_prices(rows, k), **_directions(rows, k), interval=_interval(rows, k),
                       return_mae=_mean(abs(errors(r, k)["return_error"]) for r in rows)) for k in arms}
+    for name in BLEND_COMPONENTS:
+        key = "omit_" + name
+        models[key]["sensitivity"] = _sensitivity(rows, key)
     periods = {r["cut"]: [] for r in cases}
     bands = defaultdict(list)
     lost = dict(floor=0, above=0)

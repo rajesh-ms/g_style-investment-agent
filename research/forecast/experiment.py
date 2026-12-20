@@ -127,6 +127,15 @@ def evaluate(data: dict, cuts: list[str], *, progress=None, holdout=False, inclu
     if development and legacy:
         raise ValueError("Legacy receipts cannot be development runs.")
     groups, outcomes, through, versions = _panel(data, cuts, legacy)
+    if development:
+        roles = {}
+        for row in data["rows"]:
+            role = row.get("extension", False)
+            issuer = row.get("issuer", row["symbol"])
+            if type(role) is not bool or roles.setdefault(issuer, role) != role:
+                raise ValueError("A training-only issuer must keep one role across dates and share classes.")
+        if any(all(r.get("extension") for r in groups[cut]) for cut in cuts):
+            raise ValueError("Each evaluation date needs a target issuer.")
     samples, results, windows = [], [], []
     for cut in sorted(groups):
         if cut > cuts[-1]:
@@ -155,6 +164,14 @@ def evaluate(data: dict, cuts: list[str], *, progress=None, holdout=False, inclu
                 case["stages"] = traces[i]
                 case["issuer"] = row.get("issuer", row["symbol"])
                 case["extension"] = row.get("extension", False)
+                breaks = data.get("identity_breaks", {}).get(row["symbol"], [])
+                if not isinstance(breaks, list):
+                    raise ValueError("Invalid security identity breaks.")
+                if any(cut < day(d).isoformat() <= row["end"] for d in breaks):
+                    case.update(status="missing", reason="Security identity break", actual=None,
+                                available_at=None, challenger_eligible=False,
+                                challenger_reason="Security identity break")
+                    versions.pop(case_key(row), None)
             if case["status"] != "abstained" and (not holdout or cut < cuts[0]):
                 replaced = None
                 for actual, available in reversed(versions.get(case_key(row), [])):
@@ -164,7 +181,7 @@ def evaluate(data: dict, cuts: list[str], *, progress=None, holdout=False, inclu
                                       reason=None, y=actual / row["price"] - 1)
                         samples.append(sample)
                     replaced = available
-            if cut in cuts:
+            if cut in cuts and not (development and case["extension"]):
                 if development:
                     case["rise"] = probabilities[i]
                     case["transfer"] = transfers[i]

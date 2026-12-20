@@ -30,8 +30,8 @@ _MIN_CASES = 20
 _MIN_DATES = 4
 _BANDS = (.1, .5, .9)
 _MIN_AR = 2
-ACTIVE = ("expanded", "tree", "ar")
-DEVELOPMENT = ("incumbent", "protected", "half", "after_cap", *("omit_" + k for k in ACTIVE))
+BLEND_COMPONENTS = ("expanded", "tree", "ar")
+DEVELOPMENT = ("incumbent", "protected", "half", "after_cap", *("omit_" + k for k in BLEND_COMPONENTS))
 WINDOW_ARMS = ("recent", "window_midpoint", "feedback", "historical_bias")
 RECENT_DATES = 4
 
@@ -61,12 +61,9 @@ def discount_points(price, blend, factor):
             or abs(blend / price - 1) > _POINT_CAP / 2 + 1e-12):
         raise ValueError("Invalid starting price, blend or discount.")
 
-    def clip(point):
-        return max(price * (1 - _POINT_CAP), min(price * (1 + _POINT_CAP), point))
-
-    incumbent = clip(blend * factor)
-    return dict(incumbent=incumbent, protected=clip(price / 2 + factor * (blend - price / 2)),
-                half=clip(blend * ((1 + factor) / 2)), after_cap=blend / 2 + incumbent / 2)
+    incumbent = _bounded(blend * factor, price)
+    return dict(incumbent=incumbent, protected=_bounded(price / 2 + factor * (blend - price / 2), price),
+                half=_bounded(blend * ((1 + factor) / 2), price), after_cap=blend / 2 + incumbent / 2)
 
 
 def manifest(*, development=False) -> dict:
@@ -95,7 +92,7 @@ def manifest(*, development=False) -> dict:
             half=dict(discount="arithmetic midpoint before cap"),
             after_cap=dict(discount="arithmetic midpoint after cap"),
         )
-        for name in ACTIVE:
+        for name in BLEND_COMPONENTS:
             arms["omit_" + name] = dict(omit=name, flat=.5, remaining=.25, require_full_blend=True)
         arms.update(recent=dict(last_dates=RECENT_DATES, reference="expanding"),
                     window_midpoint=dict(points=["recent", "incumbent"]),
@@ -443,7 +440,7 @@ def development_window(train, inputs, history, forecasts, details):
             predictions.update({k: _withheld(reason, failed=bool(blend.get("failed"))) for k in values})
             traces.append(None)
             continue
-        if any(predictions[key]["point"] is None for key in ACTIVE):
+        if any(predictions[key]["point"] is None for key in BLEND_COMPONENTS):
             predictions.update({k: _withheld("Active component price unavailable", failed=True)
                                 for k in values})
             traces.append(None)
@@ -452,9 +449,9 @@ def development_window(train, inputs, history, forecasts, details):
         horizon = _horizon(row["cut"])
         factor = volatility_discount(vol, reference, horizon)
         amounts = discount_points(price, point, factor)
-        components = {k: predictions[k]["point"] / price - 1 for k in ACTIVE}
+        components = {k: predictions[k]["point"] / price - 1 for k in BLEND_COMPONENTS}
         omissions = {}
-        for key in ACTIVE:
+        for key in BLEND_COMPONENTS:
             ratio = 1 + sum(r for k, r in components.items() if k != key) / 4
             omissions[key] = ratio * factor
             amounts["omit_" + key] = price * _bounded(ratio * factor)
@@ -482,13 +479,15 @@ def development_window(train, inputs, history, forecasts, details):
             forecasts[index][name] = next(calibrated) if ok else _withheld("Recent blend unavailable")
         if details is not None:
             used = recent_train if name == "recent" else exact
-            details[name] = dict(_bounds(len(used), [r["end"] for r in used]),
-                                 calibration=len(sample[0]) if valid.any() else 0)
+            if not valid.any():
+                details[name] = dict(_bounds(), calibration=0)
+            else:
+                details[name] = dict(_bounds(len(used), [r["end"] for r in used]), calibration=len(sample[0]))
     return traces
 
 
-def _bounded(ratio):
-    return max(1 - _POINT_CAP, min(1 + _POINT_CAP, ratio))
+def _bounded(point, start=1.):
+    return max(start * (1 - _POINT_CAP), min(start * (1 + _POINT_CAP), point))
 
 
 def forecast_window(train, test, history, *, details=None):

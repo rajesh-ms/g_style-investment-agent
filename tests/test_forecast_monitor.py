@@ -1,0 +1,46 @@
+import json
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from research.forecast.__main__ import main
+from research.forecast.service import Lab
+from research.journal import Journal
+
+
+def test_monitor_never_treats_practice_or_reservations_as_market_results(tmp_path, capsys):
+    db = tmp_path / "study.db"
+    lab = Lab(Journal(db))
+    for action, cuts in (("run", ["2024-03-18", "2024-06-18"]),
+                         ("reserve", ["2026-09-18", "2026-12-18"])):
+        draft = dict(action=action, dataset_id="example", cuts=cuts)
+        lab.submit(draft, lab.preview(draft)["preview_digest"], str(uuid4()))
+    before = lab.ledger.records()
+    assert main(["--db", str(db), "monitor"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "no_evidence"
+    assert main(["--db", str(db), "monitor", "--practice"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["mode"] == "fictional"
+    assert result["latest"] == "2024-06-18"
+    assert "stale" in result["alerts"]
+    assert "cases" not in result
+    assert lab.ledger.records() == before
+
+
+def test_monitor_flags_deterioration_without_calling_pending_outcomes_losses():
+    from research.forecast import monitor
+    now = datetime(2026, 12, 20, tzinfo=UTC)
+    review = dict(pending=1, unavailable=0, lower=-.1, upper=.2, investigate=False,
+                  dates={"2026-06-18": [-.1, -.1], "2026-09-18": [-.1, .3]})
+    dates = {"2026-06-18": dict(n=8, paired_mape=dict(half=.05, incumbent=.1)),
+             "2026-09-18": dict(n=0, paired_mape=dict(half=None, incumbent=None))}
+    study = dict(mode="fictional", comparison=dict(dates=dates, probability={"raw": dict(review=review)}))
+    report = monitor.assess(study, now)
+    assert report["status"] == "pending" and report["alerts"] == []
+    review.update(lower=.05, upper=.1, investigate=True)
+    dates["2026-06-18"]["paired_mape"]["half"] = .2
+    report = monitor.assess(study, now)
+    assert report["status"] == "investigate"
+    assert {"excess_brier", "higher_mape"} <= set(report["alerts"])
+    review.update(unavailable=1, lower=None, upper=None, investigate=False)
+    assert "incomplete" in monitor.assess(study, now)["alerts"]
+    assert monitor.assess(study, datetime(2028, 10, 20, tzinfo=UTC))["latest_due"] == "2028-06-16"

@@ -1,6 +1,6 @@
 """Development controls for reference drift and exposure to rare volatility levels."""
 from collections import Counter
-from statistics import fmean, median
+from statistics import fmean, median, quantiles
 
 from . import models
 
@@ -54,6 +54,27 @@ def window(history, inputs, traces):
     return full
 
 
+def _stability(rows, anchor):
+    """Check the two chronological halves without using this issuance's outcomes."""
+    dates = sorted({r["end"] for r in rows})
+    if len(dates) < 4:
+        return dict(stable=None)
+    split = dates[len(dates)//2]
+
+    def interval(values):
+        return quantiles(values, method="inclusive")[::2]
+
+    def describe(group):
+        return dict(gross=interval(r["actual"]/r["price"] for r in group),
+                    mape_delta=interval((abs(reference_point(r, anchor) - r["actual"]) -
+                                         abs(r["blend"] - r["actual"])) / r["actual"] for r in group))
+
+    early = describe([r for r in rows if r["end"] < split])
+    recent = describe([r for r in rows if r["end"] >= split])
+    stable = all(early[k][0] <= recent[k][1] and recent[k][0] <= early[k][1] for k in early)
+    return dict(stable=stable, early=early, recent=recent)
+
+
 def _fit_panel(rows, inputs, traces, anchor):
     ends = sorted({r["end"] for r in rows})
     ready = models._sufficient(rows, ends)
@@ -68,7 +89,18 @@ def _fit_panel(rows, inputs, traces, anchor):
         for high in bins:
             local = [w if (r["volatility"] > anchor) == high else 0.
                      for w, r in zip(weights, rows, strict=True)]
-            support[high] = models.training_support(rows, local, cap=WEIGHT_CAP, minimum=MIN_ISSUERS)
+            members = [r for r, w in zip(rows, local, strict=True) if w]
+            earlier = [r for r in members if r["end"] not in ends[-4:]]
+            minimum = MIN_ISSUERS
+            if _stability(earlier, anchor)["stable"] is False:
+                previous = models.training_support(earlier, [1.] * len(earlier),
+                                                   cap=WEIGHT_CAP, minimum=minimum)
+                minimum = max(minimum, int(previous["before"]["effective"]) + 1)
+            group = models.training_support(rows, local, cap=WEIGHT_CAP, minimum=minimum)
+            group["minimum"] = minimum
+            group["stability"] = _stability(members, anchor)
+            group["supported"] = group["supported"] and group["stability"]["stable"] is True
+            support[high] = group
     supported, bounded = [], []
     for r, w in zip(rows, weights):
         if w and support[r["volatility"] > anchor]["supported"]:
@@ -92,8 +124,7 @@ def _fit_panel(rows, inputs, traces, anchor):
         group = support.get(vol > anchor) if ready and vol is not None else None
         ok = bool(group and group["supported"] and limits and min(limits) <= vol <= max(limits))
         report = dict(supported=ok, support=group, fixed_reference=anchor, reference=reference,
-                      issuers=issuers, ends=ends, validation=validation,
-                      flat_fallback=incumbent if ok else start)
+                      issuers=issuers, ends=ends, validation=validation)
         for prefix, ref in (("fixed_", anchor), ("", reference)):
             if ok and ref not in fits:
                 fits[ref] = dict(equal=_weight(supported, [1.] * len(supported), ref),
@@ -103,5 +134,6 @@ def _fit_panel(rows, inputs, traces, anchor):
             for rule in ("equal", "weighted"):
                 w = fits[ref][rule] if ok else None
                 report[prefix + rule] = incumbent if w is None else blend + w * (correction - blend)
+        report["flat_fallback"] = report["weighted"] if ok else start
         result.append(report)
     return result

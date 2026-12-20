@@ -87,7 +87,12 @@ python -m research.forecast develop $id --split 2026-12-18 --details
 Only the raw direction curve can expose a company probability, and only
 after it passes both periods. Other probability estimates and per-event
 losses stay out of the detailed output. Singleton calibration bins and
-single-issuer date scores are suppressed.
+single-issuer date scores are suppressed. Window Brier scores are withheld
+if only one issuer contributes to a volatility band on any date.
+The fallback comparison also withholds the incumbent score if subtracting
+the fallback group from a band would isolate one supported issuer.
+Review bounds are withheld when the review includes just one extra issuer
+beyond the published matched scores on a date.
 The default split is the middle signal date; `--split` sets the first date of
 block two. Choose dates before inspecting outcomes. Preprocessing and training
 expand by whole date, using only versions settled before the decision.

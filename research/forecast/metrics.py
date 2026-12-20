@@ -174,15 +174,18 @@ def _gain(case, model, control):
     return abs(errors(case, control)["percentage"]) - abs(errors(case, model)["percentage"])
 
 
+def _issuer_cells(rows):
+    cells = defaultdict(set)
+    for row in rows:
+        cells[row["cut"], _band(row)].add(row.get("issuer", row["symbol"]))
+    return cells
+
+
 def _comparison(rows, model, control, *, suppress_singletons=False):
     probabilities = [r for r in rows if _probability(r, model) is not None
                      and _probability(r, control) is not None]
-    # A pooled loss and one visible block can reveal the other block by subtraction.
-    contributors = defaultdict(set)
-    if suppress_singletons:
-        for r in probabilities:
-            contributors[r["cut"]].add(r.get("issuer", r["symbol"]))
-    disclose = all(len(issuers) >= 2 for issuers in contributors.values())
+    # Window totals overlap volatility bands. Protect every date-band contribution.
+    disclose = not suppress_singletons or all(len(names) >= 2 for names in _issuer_cells(probabilities).values())
 
     def side(name):
         return {

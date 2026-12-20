@@ -395,6 +395,69 @@ def test_one_company_scores_cannot_disclose_a_withheld_probability(tmp_path):
             assert band["comparison"]["model"]["brier"] is None
 
 
+def _development_report(tmp_path, data, cuts):
+    from research.forecast import development
+    from research.forecast.service import Lab
+    from research.journal import Journal
+    lab = Lab(Journal(tmp_path / "study.db"))
+    draft = dict(action="run", dataset_id=lab.ingest(data), cuts=cuts)
+    rid = str(uuid4())
+    lab.submit(draft, lab.preview(draft)["preview_digest"], rid)
+    return development.run(lab, rid, details=True)
+
+
+def test_overlapping_scores_cannot_reveal_a_single_issuer_by_subtraction(tmp_path):
+    data = dataset()
+    cuts = ["2024-03-18", "2024-06-18"]
+    for row in data["rows"]:
+        row["extension"] = row["symbol"] > "EXAMPLE-03"
+        if row["cut"] == cuts[1] and row["symbol"] <= "EXAMPLE-02":
+            row["features"]["vol"] = .65  # Two unsupported issuers in the same band as a supported one.
+    report = _development_report(tmp_path, data, cuts)
+
+    # March has a 2+1 split; June has all three in the same band.
+    first, second = report["blocks"]
+    for summary in (first, report["comparison"]):
+        bands = summary["by_volatility"]
+        small = bands["at_or_below_reference"]["comparison"]
+        large = bands["above_reference"]["comparison"]
+        assert small["probability_n"] == 1 and small["control"]["brier"] is None
+        assert large["control"]["brier"] is not None
+        for name in models.WINDOW_ARMS:
+            pair = summary["windows"][name]
+            assert pair["probability_n"] == large["probability_n"] + 1
+            assert pair["control"]["brier"] is None
+            assert pair["control"]["mape"] is not None
+    assert second["windows"]["feedback"]["control"]["brier"] is not None
+    assert second["by_volatility"]["above_reference"]["comparison"]["probability_n"] == 3
+    for summary in (second, report["comparison"]):
+        fallback = summary["transfer"]["fallback"]
+        assert fallback["probability_n"] == 2
+        assert fallback["model"]["brier"] is None
+        assert fallback["control"]["brier"] is not None
+        assert fallback["model"]["mape"] is not None
+
+
+def test_review_bounds_cannot_isolate_one_issuer_outside_the_matched_curves(tmp_path):
+    data = dataset()
+    cuts = ["2024-03-18", "2024-06-18"]
+    for row in data["rows"]:
+        row["extension"] = row["symbol"] > "EXAMPLE-03"
+        if row["cut"] == cuts[1] and row["symbol"] == "EXAMPLE-03":
+            row["features"]["vol"] = 100.  # Blend available but no finite log factor.
+    report = _development_report(tmp_path, data, cuts)
+
+    first, second = report["blocks"]
+    assert cuts[0] in first["probability"]["blend"]["review"]["dates"]
+    for summary in (second, report["comparison"]):
+        score = summary["probability"]["blend"]
+        assert cuts[1] in score["by_date"]
+        review = score["review"]
+        assert cuts[1] not in review["dates"]
+        assert review["lower"] is review["upper"] is None
+        assert not review["investigate"]
+
+
 def test_probability_decision_uses_only_the_disclosed_validation_dates(tmp_path):
     from research.forecast import development
     from research.forecast.service import Lab

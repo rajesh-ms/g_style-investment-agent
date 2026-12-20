@@ -66,10 +66,10 @@ def check_panel(data, cuts):
 def _probability(cases):
     by_date = defaultdict(list)
     for row in cases:
-        if (row["status"] == "resolved" and row["challenger_eligible"]
-                and all(row["rise"].get(k) is not None for k in ("reference", *direction.SCORES))):
+        if row["status"] == "resolved" and row["challenger_eligible"] and direction.complete(row["rise"]):
             by_date[row["cut"]].append(row)
     singletons = {cut for cut, rows in by_date.items() if len({r["issuer"] for r in rows}) < 2}
+    matched_dates = by_date.keys() - singletons
     result = {}
     for key in ("reference", *direction.SCORES):
         losses = {cut: fmean((r["rise"][key] - (r["actual"] > r["price"]))**2 for r in rows)
@@ -90,7 +90,7 @@ def _probability(cases):
                        for band, group in sorted(bands.items())]
         result[key] = dict(brier=fmean(losses.values()) if losses else None, by_date=losses,
                            reliability=reliability, singletons=singletons,
-                           review=direction.review(cases, key, suppress_singletons=True))
+                           review=direction.review(cases, key, suppress_singletons=True, matched_dates=matched_dates))
     return result
 
 
@@ -198,9 +198,16 @@ def _transfer_score(cases):
                              weighted_mape_delta=fmean(abs(r["transfer"]["weighted"]/r["actual"] - 1)
                                                        - abs(metrics.errors(r, "incumbent")["percentage"])
                                                        for r in group))
+    pair = _paired(fallback, "incumbent", "flat")
+    # A visible band minus its fallback subset must not isolate one supported issuer.
+    if pair["model"]["brier"] is not None:
+        supported = metrics._issuer_cells(r for r in rows if r["transfer"]["supported"]
+                                          and metrics._probability(r, "incumbent") is not None)
+        if any(len(supported[cell]) == 1 for cell in metrics._issuer_cells(fallback)):
+            pair["model"]["brier"] = None
     return dict(n=len(rows), unsupported=len(fallback), models=scores, validation=validation,
                 groups=outcomes, unsupported_share=metrics._rate(len(fallback), len(rows)),
-                fallback=_paired(fallback, "incumbent", "flat"))
+                fallback=pair)
 
 
 def _compare(cases):

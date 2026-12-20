@@ -64,7 +64,11 @@ def window(history, traces):
     return result
 
 
-def review(cases, key, *, suppress_singletons=False):
+def complete(rise):
+    return all(rise.get(k) is not None for k in ("reference", *SCORES))
+
+
+def review(cases, key, *, suppress_singletons=False, matched_dates=()):
     """Bounds on possible completions, not a confidence interval."""
     periods = defaultdict(list)
     contributors = defaultdict(set)
@@ -76,7 +80,11 @@ def review(cases, key, *, suppress_singletons=False):
             unavailable += 1
             continue
         if suppress_singletons:
-            contributors[r["cut"], r["status"]].add(r["issuer"])
+            group = r["status"]
+            # Subtracting disclosed matched losses isolates any review-only rows.
+            if group == "resolved" and r["cut"] in matched_dates and not complete(r["rise"]):
+                group = "review_only"
+            contributors[r["cut"], group].add(r["issuer"])
         if r["status"] == "pending":
             pending += 1
             outcomes = (0, 1)

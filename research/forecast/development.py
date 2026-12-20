@@ -144,6 +144,8 @@ def _scenario_screen(blocks):
     result = {}
     for name in ("forest", "quartile"):
         def lower(key):
+            if any(c[model][key] is None for c in comparisons for model in (name, "pool")):
+                return None
             return all(c[name][key] < c["pool"][key] for c in comparisons)
 
         result[name] = dict(distribution=lower("crps"), rise=lower("brier"),
@@ -279,9 +281,14 @@ def decision(blocks):
 
 def _probability_screen(block):
     scores = block.get("probability")
-    if not scores or len(scores["raw"]["by_date"]) < 4:
+    dates = block["dates"].keys()
+    if not scores or len(dates) < 4:
         return None
-    if any(s["review"]["unavailable"] or s["review"]["pending"] for s in scores.values()):
+    if any(s["brier"] is None or s["by_date"].keys() != dates
+           or s["review"]["unavailable"] or s["review"]["pending"] for s in scores.values()):
+        return None
+    if any(sum(b["n"] for b in scores[key]["reliability"]) != block["matched"]
+           for key in ("raw", "reference")):
         return None
     hidden_separation = False
     for group in block["by_volatility"].values():
@@ -357,9 +364,10 @@ def run(lab, identity=None, *, split=None, details=False):
     report = dict(purpose="development", mode=data["mode"], parent=parent, split=split,
                   dataset=fingerprint(data), manifest=result["manifest"], windows=result["windows"],
                   comparison=_compare(cases), blocks=[_compare(group) for group in groups])
-    report["decision"] = decision(report["blocks"])
+    # Company probabilities must be supported by the evidence the operator can see.
     for summary in (report["comparison"], *report["blocks"]):
         _suppress_singletons(summary)
+    report["decision"] = decision(report["blocks"])
     report["settings"] = dict(scenario_trees=scenarios.TREES, depth=scenarios.DEPTH, seed=scenarios.SEED,
                               logistic_ridge=direction.RIDGE, weight_cap=transfer.WEIGHT_CAP,
                               minimum_effective_issuers=transfer.MIN_ISSUERS)

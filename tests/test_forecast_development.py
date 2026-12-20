@@ -395,6 +395,27 @@ def test_one_company_scores_cannot_disclose_a_withheld_probability(tmp_path):
             assert band["comparison"]["model"]["brier"] is None
 
 
+def test_probability_decision_uses_only_the_disclosed_validation_dates(tmp_path):
+    from research.forecast import development
+    from research.forecast.service import Lab
+    from research.journal import Journal
+    lab = Lab(Journal(tmp_path / "study.db"))
+    data = dataset()
+    cuts = sorted({r["cut"] for r in data["outcomes"]})[-8:]
+    for key in ("rows", "outcomes"):
+        data[key] = [r for r in data[key] if r["cut"] != cuts[0] or r["symbol"] == "EXAMPLE-01"]
+    draft = dict(action="run", dataset_id=lab.ingest(data), cuts=cuts)
+    rid = str(uuid4())
+    lab.submit(draft, lab.preview(draft)["preview_digest"], rid)
+    report = development.run(lab, rid, details=True)
+    score = report["blocks"][0]["probability"]["raw"]
+    assert len(score["by_date"]) == 3 and score["brier"] is None
+    assert report["decision"]["probability_supported"] is None
+    assert all(not case["rise"] for case in report["cases"])
+    assert report["decision"]["scenarios"]["forest"]["distribution"] is None
+    assert report["decision"] == development.decision(report["blocks"])
+
+
 def test_pooled_reliability_cannot_reveal_a_single_date_contribution(tmp_path):
     from research.forecast import development
     from research.forecast.service import Lab
@@ -593,18 +614,27 @@ def test_favorable_blocks_cannot_hide_a_single_date_or_issuer_driver():
 def test_probability_screen_compares_clipping_only_when_it_changes_the_order():
     from research.forecast import development
     def score(loss):
-        return dict(by_date=dict.fromkeys(range(4), loss), review=dict(pending=0, unavailable=0),
-                    reliability=[dict(n=30, predicted=.5, observed=.5)])
+        return dict(brier=loss, by_date=dict.fromkeys(range(4), loss), review=dict(pending=0, unavailable=0),
+                    reliability=[dict(n=32, predicted=.5, observed=.5)])
 
     orders = dict(raw=.7, capped=.7, factor=.5, volatility=.6, blend=.7)
     scores = dict(reference=score(.25), factor=score(.23), raw=score(.18), capped=score(.20))
-    block = dict(matched=30, dates={k: dict(n=1, extra_vs_incumbent=dict(up=1)) for k in range(4)},
+    block = dict(matched=32, dates={k: dict(n=8, extra_vs_incumbent=dict(up=1)) for k in range(4)},
                  probability=scores, by_volatility=dict(
                      quiet=dict(ordering=orders), active=dict(ordering=dict(orders, capped=.55))),
                  sensitivity=dict(positive_without_any_date=True, positive_without_any_issuer=True),
                  models={k: dict(mape=m, return_mae=m, median_ape=m) for k,m in
                          (("flat", .3), ("incumbent", .2), ("half", .1))})
     assert development.decision([block, block])["probability_supported"]
+    for key, change in (
+        ("raw", dict(brier=None)),
+        ("raw", dict(reliability=[])),
+        ("reference", dict(reliability=[dict(n=31, predicted=.5, observed=.5)])),
+        ("factor", dict(by_date=dict.fromkeys(range(1, 5), .23))),
+    ):
+        incomplete = deepcopy(block)
+        incomplete["probability"][key].update(change)
+        assert development.decision([block, incomplete])["probability_supported"] is None
     scores["raw"]["review"]["pending"] = 1
     assert development.decision([block, block])["probability_supported"] is None
     scores["raw"]["review"]["pending"] = 0

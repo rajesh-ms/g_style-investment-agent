@@ -88,11 +88,10 @@ def review(cases, key, *, suppress_singletons=False):
     lower = upper = None
     if not unavailable and bounds:
         lower, upper = (fmean(column) for column in zip(*bounds.values()))
-    investigate = lower is not None and lower > 0
     # Subtracting the two bounds isolates the pending contribution.
     for (cut, _), issuers in contributors.items():
         if len(issuers) < 2:
             bounds.pop(cut, None)
             lower = upper = None
     return dict(lower=lower, upper=upper, dates=bounds, pending=pending, unavailable=unavailable,
-                investigate=investigate)
+                investigate=lower is not None and lower > 0)

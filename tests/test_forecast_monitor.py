@@ -53,6 +53,21 @@ def test_monitor_does_not_mistake_a_broken_evaluation_for_no_evidence(tmp_path):
         monitor.check(lab, practice=True)
 
 
+def test_excess_brier_alarm_requires_a_visible_positive_bound():
+    from research.forecast import direction, monitor
+    now = datetime(2026, 12, 20, tzinfo=UTC)
+    cut = "2026-06-18"
+    row = dict(cut=cut, status="resolved", price=100, actual=90, rise=dict(reference=.25, raw=.75))
+    for issuers, expected in [(("A",), []), (("A", "B"), ["excess_brier"])]:
+        rows = [dict(row, issuer=issuer) for issuer in issuers]
+        review = direction.review(rows, "raw", suppress_singletons=True)
+        dates = {cut: dict(n=len(rows), paired_mape=dict(half=.05, incumbent=.1))}
+        study = dict(mode="fictional", comparison=dict(dates=dates, probability={"raw": dict(review=review)}))
+        assert review["lower"] == (.5 if expected else None)
+        assert review["investigate"] is bool(expected)
+        assert monitor.assess(study, now)["alerts"] == expected
+
+
 def test_monitor_flags_deterioration_without_calling_pending_outcomes_losses():
     from research.forecast import monitor
     now = datetime(2026, 12, 20, tzinfo=UTC)

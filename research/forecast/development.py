@@ -75,13 +75,19 @@ def _probability(cases):
         losses = {cut: fmean((r["rise"][key] - (r["actual"] > r["price"]))**2 for r in rows)
                   for cut, rows in by_date.items()}
         bands = defaultdict(list)
+        withheld = set()
         for rows in by_date.values():
+            issuers = defaultdict(set)
             for r in rows:
-                bands[min(4, int(5*r["rise"][key]))].append(r)
-        reliability = [dict(n=len(group), issuers=len({r["issuer"] for r in group}),
+                band = min(4, int(5*r["rise"][key]))
+                bands[band].append(r)
+                issuers[band].add(r["issuer"])
+            # A pooled mean and a visible block can reveal a withheld contribution.
+            withheld.update(band for band, names in issuers.items() if len(names) < 2)
+        reliability = [dict(n=len(group), issuers=len({r["issuer"] for r in group}), withheld=band in withheld,
                             predicted=fmean(r["rise"][key] for r in group),
                             observed=fmean(r["actual"] > r["price"] for r in group))
-                       for _, group in sorted(bands.items())]
+                       for band, group in sorted(bands.items())]
         result[key] = dict(brier=fmean(losses.values()) if losses else None, by_date=losses,
                            reliability=reliability, singletons=singletons,
                            review=direction.review(cases, key, suppress_singletons=True))
@@ -304,7 +310,7 @@ def _probability_screen(block):
 def _suppress_singletons(summary):
     """Even a score, with a known outcome, can disclose a single forecast."""
     for score in summary["probability"].values():
-        score["reliability"] = [b for b in score["reliability"] if b["issuers"] >= 2]
+        score["reliability"] = [b for b in score["reliability"] if not b.pop("withheld")]
         for cut in score.pop("singletons"):
             score["brier"] = None
             del score["by_date"][cut]

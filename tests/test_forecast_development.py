@@ -395,6 +395,29 @@ def test_one_company_scores_cannot_disclose_a_withheld_probability(tmp_path):
             assert band["comparison"]["model"]["brier"] is None
 
 
+def test_pooled_reliability_cannot_reveal_a_single_date_contribution(tmp_path):
+    from research.forecast import development
+    from research.forecast.service import Lab
+    from research.journal import Journal
+    lab = Lab(Journal(tmp_path / "study.db"))
+    cuts = ["2025-09-18", "2025-12-18"]
+    draft = dict(action="run", dataset_id="example", cuts=cuts)
+    rid = str(uuid4())
+    lab.submit(draft, lab.preview(draft)["preview_digest"], rid)
+    report = development.run(lab, rid)
+
+    def counts(summary, low, high):
+        return [b["n"] for b in summary["probability"]["raw"]["reliability"]
+                if low <= b["predicted"] < high]
+
+    # The 80–100% bin contains one company in September and four in December.
+    first, second = report["blocks"]
+    assert not counts(first, .8, 1.01)
+    assert counts(second, .8, 1.01) == [4]
+    assert not counts(report["comparison"], .8, 1.01)
+    assert counts(report["comparison"], .2, .4) == [2]  # No December contribution to hide.
+
+
 def test_probability_and_scenario_scores_count_their_own_contributing_issuers(tmp_path):
     from research.forecast import development
     from research.forecast.service import Lab

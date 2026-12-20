@@ -29,6 +29,8 @@ _SCHEDULE = {
     2026: ("0101 0119 0216 0403 0525 0619 0703 0907 1126 1225", "1127 1224"),
     # NYSE 2027 cash equities schedule; Christmas and Juneteenth observed Friday.
     2027: ("0101 0118 0215 0326 0531 0618 0705 0906 1125 1224", "1126"),
+    # NYSE cash equities: New Year's Day falls on Saturday, no weekday closure.
+    2028: ("0117 0221 0414 0529 0619 0704 0904 1123 1225", "0703 1124"),
 }
 
 

@@ -70,6 +70,135 @@ exposure before fitting. On success select the new dataset in the lab.
 Do not publish these files or the resulting study. This fixed watchlist
 excludes non-survivors and uses potentially revised price histories.
 
+## Quarterly development comparison
+
+```powershell
+# Eight settled dates from the fictional example:
+$study = python -m research.forecast develop | ConvertFrom-Json
+$study.decision
+$study.comparison.models.half
+$study.comparison.dates
+# An existing completed development run, using the same --db as its parent:
+python -m research.forecast develop $id --split 2026-12-18 --details
+```
+
+`develop` returns JSON without registering a forecast or modifying the parent.
+`--details` includes individual points and errors. Keep output private.
+Only the raw direction curve can expose a company probability, and only
+after it passes both periods. Other probability estimates and per-event
+losses stay out of the detailed output. Singleton calibration bins and
+single-issuer date scores are suppressed. Window Brier scores are withheld
+if only one issuer contributes to a volatility band on any date.
+The fallback comparison also withholds the incumbent score if subtracting
+the fallback group from a band would isolate one supported issuer.
+Review bounds are withheld when the review includes just one extra issuer
+beyond the published matched scores on a date.
+The default split is the middle signal date; `--split` sets the first date of
+block two. Choose dates before inspecting outcomes. Preprocessing and training
+expand by whole date, using only versions settled before the decision.
+
+Use only completed `run` receipts with at least two signal dates. Real
+comparisons require a separately designated training panel with reviewed
+`as_of` evidence, `purpose: "development"` on the dataset and stable
+`instrument` and `issuer` identifiers per row. Exclude all previous test
+companies and reserved periods. A ticker or current list of companies cannot
+establish historical membership. Reconstructions, reservations, claimed
+holdouts and shadow receipts are not new development evidence. Check
+membership, exact-session closes, nontrading days, corporate actions and
+historical filing versions independently before relying on real comparisons.
+The command does not acquire or certify that data.
+
+For a real run set `RESEARCH_FORECAST_CLAIMS` to the private, complete
+SQLite trial ledger (`trials.year`, `issuers.cik`, `issuers.ticker`).
+It is opened read-only. Use a consistent SEC CIK string for each issuer.
+The preflight rejects previously tested issuers and tickers, spent target
+years and the protocol's excluded 2021–26 targets. Earlier training dates
+are not evaluation dates. A declared identity break between the signal
+and target excludes that outcome from scoring and subsequent fits.
+This preflight neither attests to ledger completeness nor reserves new data.
+
+### Reading the comparison
+
+- The opt-in v2 manifest preserves the standard v1 service and saved receipts.
+  For starting price S, blend B and volatility multiplier D, `incumbent` clips
+  B×D to 65–135% of S. `half` clips B×(1+D)/2. `after_cap` averages B and
+  the clipped incumbent. `protected` clips S/2+D×(B−S/2). A missing blend
+  withholds the alternatives. `omit_*` keeps half unchanged and assigns
+  one quarter to each remaining component. All still require the full blend.
+- `comparison` and `blocks` give matched price errors as fractions, rise/fall
+  recall, same-date ordering with half credit for ties, equal-budget hits and
+  concentration. `discount_reversals` counts strict rank changes before
+  clipping. `cross_group` isolates pairs across volatility groups, while
+  `rounded_ordering` repeats the comparison at ten decimal places.
+  `interval` reports coverage, lower and upper misses and width relative
+  to the starting price. `omissions` gives each removal's loss minus the incumbent's
+  and the number of differences erased by clipping. A positive
+  `floor_contribution` favors `half`. The window
+  controls compare four mature dates with expanding history. Feedback uses
+  half the signed error from exactly two issuances earlier; both feedback
+  controls default to zero adjustment when that lag is missing.
+- `transfer` compares learned interpolation weights with fixed and expanding
+  volatility medians. Mark all rows of additional training issuers with
+  `extension: true` for a comparison against the original panel on common
+  dates, holding the base forecasts fixed. These issuers train but never
+  score. An issuer cannot switch roles across dates or share classes.
+  The first four settled prediction
+  dates define the anchor. The latest four dates' volatility mix is a proxy
+  for the target mix. Require at least four mature dates and four effective
+  issuers before weight capping. If the group was unstable before the
+  latest four dates, require more effective issuers than that earlier group.
+  Within each group, split earlier settled
+  dates in half. Require overlapping interquartile ranges for both gross
+  returns and fixed-reference minus blend percentage losses. This is a
+  conservative development heuristic, not proof of stability. The group
+  results also show realized quartiles and weighted versus incumbent error.
+  Unsupported rows retain the incumbent
+  and are also compared with an unchanged-price fallback. `validation` shows
+  the mean absolute miss when using past losses to estimate later MAPE.
+- `scenarios` compares an equal-date pool, volatility quartiles and a seeded
+  quantile forest. Ordinary and inverse-weighted medians change only the
+  price decision. The original probabilities score the full distribution
+  (CRPS), rises and losses of at least half (Brier). `probability` separately
+  compares monotone rise curves with settled training frequency and reports
+  bounds on possible completions. These are not confidence intervals.
+  `attribution` separates the change from the median rule and the change
+  from the distribution in both orders. Positive values mean lower loss.
+  A distribution win requires lower CRPS in both periods. Downside verdicts
+  require events on at least two dates and at least one non-event per period.
+- `decision` is a development screen. It checks both periods separately;
+  no period with missing dates can establish improvement. `null` means
+  insufficient evidence. Each removal must reduce MAPE without increasing
+  return error. The midpoint and feedback must meet this test against both
+  controls with identical coverage. Gains for these changes must also
+  survive removing any one issuer or date. Unchanged fallback must reduce both
+  errors on unsupported rows. No result authorizes activation or a trade.
+
+Before proposing replacement, freeze a candidate and compare on two unused
+years, each with 100 distinct new issuers, four dates, at least 380/400
+identical matches, at least 10% relative MAPE improvement over the matched
+blend, no loss to unchanged and lower MAPE than the incumbent. Require
+median absolute percentage and mean absolute return errors no worse than
+unchanged for general price accuracy. [Owner approval](adr/0001-owner-approved-improvements.md)
+remains separate.
+
+### Monitoring quarterly evidence
+
+Run `python -m research.forecast monitor` against the same local journal
+after each new completed development run or on a local schedule. Use
+`python -m research.forecast --db PATH monitor` for another journal.
+`--practice` checks fictional receipts only. Real checks require reviewed
+development receipts; the monitor never registers or resolves forecasts.
+It selects the most recent eligible signal date, then the latest completion.
+Supply a new completed run when new settlements arrive: snapshots do not
+update in place. A timer cannot collect or approve evidence.
+
+Read the JSON status, not just the exit code. `no_evidence` means no
+eligible run; `pending` means outcomes remain open. Investigate missing
+evidence, an overdue quarter, higher half-penalty MAPE than the incumbent
+on the latest scored date, or a positive lower bound on excess raw Brier
+loss versus the recorded rise frequency. These are review flags, not
+statistical significance tests or release decisions.
+
 ## Other confirmed actions
 
 These use the same `preview` and `confirm` operations. Only `run` and

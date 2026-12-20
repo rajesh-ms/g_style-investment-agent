@@ -2,11 +2,15 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
-from math import isfinite
+from datetime import timedelta
+from functools import lru_cache
+from math import exp, isfinite
 from platform import python_version
+from statistics import fmean, median
 
 import numpy as np
 
+from ..market_calendar import MarketError, day, sessions
 from ..market_review import instant
 from . import dates, models_tree
 
@@ -26,9 +30,43 @@ _MIN_CASES = 20
 _MIN_DATES = 4
 _BANDS = (.1, .5, .9)
 _MIN_AR = 2
+BLEND_COMPONENTS = ("expanded", "tree", "ar")
+DEVELOPMENT = ("incumbent", "protected", "half", "after_cap", *("omit_" + k for k in BLEND_COMPONENTS))
+WINDOW_ARMS = ("recent", "window_midpoint", "feedback", "historical_bias")
+RECENT_DATES = 4
 
 
-def manifest() -> dict:
+def volatility_discount(volatility, reference, sessions):
+    """The supplied-blend estimator; no alternative model for missing volatility."""
+    if type(sessions) is not int or sessions <= 0:
+        raise ValueError("Expected a positive number of trading sessions.")
+    for value in (reference, volatility):
+        if value is not None and (type(value) not in (float, int) or not isfinite(value) or value < 0):
+            raise ValueError("Expected a finite, nonnegative volatility.")
+    if volatility is None:
+        return 1.
+    if reference is None:
+        raise ValueError("No settled volatility reference.")
+    if volatility <= reference:
+        return 1.
+    if volatility > 1e154:
+        return 0.  # Even the smallest representable excess here underflows exp.
+    return exp(-1.5 * (volatility**2 - reference**2) * sessions / 252)
+
+
+def discount_points(price, blend, factor):
+    """Compare discount placement on exactly the same supplied blend."""
+    if (any(type(x) not in (int, float) or not isfinite(x) for x in (price, blend, factor))
+            or price <= 0 or blend <= 0 or not 0 <= factor <= 1
+            or abs(blend / price - 1) > _POINT_CAP / 2 + 1e-12):
+        raise ValueError("Invalid starting price, blend or discount.")
+
+    incumbent = _bounded(blend * factor, price)
+    return dict(incumbent=incumbent, protected=_bounded(price / 2 + factor * (blend - price / 2), price),
+                half=_bounded(blend * ((1 + factor) / 2), price), after_cap=blend / 2 + incumbent / 2)
+
+
+def manifest(*, development=False) -> dict:
     """Return the immutable policy as a fresh JSON value, separate from run data."""
     arms = {
         "flat": {"return": 0},
@@ -46,8 +84,22 @@ def manifest() -> dict:
     for family in _FAMILIES:
         arms["plus_" + family] = dict(ridge="combined", add_prefix=family + "_")
         arms["without_" + family] = dict(ridge="expanded", drop_prefix=family + "_")
+    if development:
+        arms.update(
+            incumbent=dict(version="c264ccc", reference="median settled exact volatility",
+                           factor="exp(-1.5 * excess variance * sessions / 252)", missing_vol=1),
+            protected=dict(discount="active half only"),
+            half=dict(discount="arithmetic midpoint before cap"),
+            after_cap=dict(discount="arithmetic midpoint after cap"),
+        )
+        for name in BLEND_COMPONENTS:
+            arms["omit_" + name] = dict(omit=name, flat=.5, remaining=.25, require_full_blend=True)
+        arms.update(recent=dict(last_dates=RECENT_DATES, reference="expanding"),
+                    window_midpoint=dict(points=["recent", "incumbent"]),
+                    feedback=dict(lag=2, fraction=.5, missing=0),
+                    historical_bias=dict(pool="date means", fraction=.5, missing_lag=0))
     return dict(
-        version=1, python=python_version(), numpy=np.__version__, device="cpu", seed=None,
+        version=2 if development else 1, python=python_version(), numpy=np.__version__, device="cpu", seed=None,
         models=arms, label_cap=_LABEL_CAP, point_return_cap=_POINT_CAP,
         preprocessing=dict(impute="median", clip=list(_CLIP), ddof=0,
                            scale_floor=_SCALE_FLOOR, missing_flags="unscaled"),
@@ -315,6 +367,127 @@ def challenger_gap(row, outcome=None):
 
 def _exact_endpoints(row):
     return row.get("challenger_eligible", True) and not challenger_gap(row, row)
+
+
+@lru_cache(maxsize=128)
+def _horizon(cut):
+    return len(sessions(day(cut) + timedelta(days=1), day(dates.window(cut)["end"])))
+
+
+def training_support(rows, weights, *, cap, minimum):
+    """Screen unclipped issuer concentration; a weight cap cannot create evidence."""
+    before, after, dates_seen = defaultdict(float), defaultdict(float), set()
+    if not isfinite(cap) or cap <= 0 or type(minimum) is not int or minimum < 1:
+        raise ValueError("Invalid training support policy.")
+    for row, w in zip(rows, weights, strict=True):
+        if not isfinite(w) or w < 0:
+            raise ValueError("Invalid training weight.")
+        if w:
+            issuer = row.get("issuer", row["symbol"])
+            dates_seen.add(row["end"])
+            before[issuer] += w
+            after[issuer] += min(w, cap)
+
+    def concentration(totals):
+        mass = sum(totals.values())
+        return dict(effective=mass**2 / sum(w*w for w in totals.values()) if mass else 0,
+                    largest=max(totals.values()) / mass if mass else None)
+
+    raw = concentration(before)
+    return dict(dates=len(dates_seen), before=raw, after=concentration(after),
+                supported=len(dates_seen) >= _MIN_DATES and raw["effective"] >= minimum)
+
+
+def _feedback(cut, prior):
+    d = day(cut)
+    try:
+        lag = dates.signal(d.year - (d.month <= 6), d.month + 6 if d.month <= 6 else d.month - 6)
+    except MarketError:
+        return None, None, None
+    misses = defaultdict(list)
+    for case in prior:
+        point = case["predictions"]["incumbent"]["point"]
+        if point is not None:
+            misses[case["cut"]].append((case["actual"] - point) / case["price"])
+    if lag not in misses:
+        return lag, None, None
+    return lag, fmean(misses[lag]), fmean(fmean(group) for group in misses.values())
+
+
+def development_window(train, inputs, history, forecasts, details):
+    """Add research points after the strict fit, before any outcome join."""
+    exact = [r for r in train if _exact_endpoints(r)]
+    clean = [r for r in exact if r["features"].get("vol") is not None]
+    for row in inputs:
+        vol = row["features"].get("vol")
+        if vol is not None and (type(vol) not in (int, float) or not isfinite(vol) or vol < 0):
+            raise ValueError("Invalid annualized volatility.")
+    reference = median(r["features"]["vol"] for r in clean) if clean else None
+    prior = [r for r in history if _exact_endpoints(r)]
+    lag, lag_error, bias = _feedback(inputs[0]["cut"], prior)
+    recent_dates = sorted({r["end"] for r in exact})[-RECENT_DATES:]
+    recent_train = [r for r in exact if r["end"] in recent_dates]
+    recent = forecasts
+    if len(recent_train) < len(exact):
+        recent, _ = forecast_window(recent_train, inputs, prior)
+    traces, positions, prices = [], [], []
+    values = {name: [] for name in (*DEVELOPMENT, *WINDOW_ARMS)}
+    for index, (row, predictions) in enumerate(zip(inputs, forecasts, strict=True)):
+        blend = predictions["blend"]
+        vol = row["features"].get("vol")
+        if blend["point"] is None or (reference is None and vol is not None):
+            reason = blend["reason"] if blend["point"] is None else "No settled volatility reference"
+            predictions.update({k: _withheld(reason, failed=bool(blend.get("failed"))) for k in values})
+            traces.append(None)
+            continue
+        if any(predictions[key]["point"] is None for key in BLEND_COMPONENTS):
+            predictions.update({k: _withheld("Active component price unavailable", failed=True)
+                                for k in values})
+            traces.append(None)
+            continue
+        price, point = row["price"], blend["point"]
+        horizon = _horizon(row["cut"])
+        factor = volatility_discount(vol, reference, horizon)
+        amounts = discount_points(price, point, factor)
+        components = {k: predictions[k]["point"] / price - 1 for k in BLEND_COMPONENTS}
+        omissions = {}
+        for key in BLEND_COMPONENTS:
+            ratio = 1 + sum(r for k, r in components.items() if k != key) / 4
+            omissions[key] = ratio * factor
+            amounts["omit_" + key] = price * _bounded(ratio * factor)
+        raw = point * factor / price
+        recent_point = recent[index]["blend"]["point"]
+        amounts["recent"] = (discount_points(price, recent_point, factor)["incumbent"]
+                             if recent_point is not None else None)
+        amounts["window_midpoint"] = (amounts["incumbent"]/2 + amounts["recent"]/2
+                                      if amounts["recent"] is not None else None)
+        for arm, error in (("feedback", lag_error), ("historical_bias", bias)):
+            amounts[arm] = amounts["incumbent"] if error is None else price * _bounded(raw + error / 2)
+        traces.append(dict(reference=reference, volatility=vol, sessions=horizon,
+                           blend=point / price, factor=factor, raw=raw, capped=_bounded(raw),
+                           components=components, omitted_raw=omissions, lag_cut=lag,
+                           lag_error=lag_error, historical_error=bias))
+        positions.append(index)
+        prices.append(price)
+        for name, amount in amounts.items():
+            values[name].append(amount)
+    for name, points in values.items():
+        sample = _sample(prior, name)
+        valid = np.array([v is not None for v in points], dtype=bool)
+        calibrated = iter(_calibrate(np.asarray(prices)[valid], np.asarray(points, dtype=float)[valid], sample))
+        for index, ok in zip(positions, valid, strict=True):
+            forecasts[index][name] = next(calibrated) if ok else _withheld("Recent blend unavailable")
+        if details is not None:
+            used = recent_train if name == "recent" else exact
+            if not valid.any():
+                details[name] = dict(_bounds(), calibration=0)
+            else:
+                details[name] = dict(_bounds(len(used), [r["end"] for r in used]), calibration=len(sample[0]))
+    return traces
+
+
+def _bounded(point, start=1.):
+    return max(start * (1 - _POINT_CAP), min(start * (1 + _POINT_CAP), point))
 
 
 def forecast_window(train, test, history, *, details=None):

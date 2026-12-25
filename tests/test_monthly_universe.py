@@ -147,9 +147,10 @@ def test_exit_liquidity_uses_last_60_sessions_and_only_visible_evidence():
 
 
 def test_liquidity_needs_only_60_supported_sessions():
-    dates = sessions(date(2013, 1, 2), date(2013, 3, 28))
-    market = Market(dataset(listings=[listing(session="2013-01-02")], bars=[bar(s) for s in dates]))
-    assert market.liquidity("2013-03-28") == {"A": 1000.}
+    # The calendar starts in 2000, so looking back any further than needed would fail.
+    dates = sessions(date(2000, 1, 3), date(2000, 3, 31))
+    market = Market(dataset(listings=[listing(session="2000-01-03")], bars=[bar(s) for s in dates]))
+    assert market.liquidity("2000-03-31") == {"A": 1000.}
 
 
 def test_exit_liquidity_rejects_nonfinite_dollar_volume():

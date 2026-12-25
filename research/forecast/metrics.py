@@ -203,8 +203,8 @@ def _comparison(rows, model, control, *, suppress_singletons=False):
     }
 
 
-def _uncertainty(by_cut):
-    gains = [block["mape_gain"] for block in by_cut.values() if block["n"]]
+def _uncertainty(gains):
+    gains = list(gains)
     n = len(gains)
     return {
         "dates": n, "mean_gain": _mean(gains),
@@ -224,7 +224,8 @@ def _matched(periods, conditions, model, control):
         by_cut[cut] = _comparison(pairs, model, control)
     return {
         **_comparison(common, model, control),
-        "periods": by_cut, "uncertainty": _uncertainty(by_cut),
+        "periods": by_cut,
+        "uncertainty": _uncertainty(block["mape_gain"] for block in by_cut.values() if block["n"]),
         "conditions": {key: _comparison(rows, model, control)
                        for key, rows in by_condition.items()},
     }
@@ -413,12 +414,12 @@ def _development_date(rows):
     return result
 
 
-def _sensitivity(rows, name="half", control="incumbent"):
+def _sensitivity(rows, name="half", control="incumbent", gain=_gain):
     result = {}
     for field in ("cut", "issuer"):
         contribution = Counter()
         for r in rows:
-            contribution[r.get(field, r["symbol"])] += _gain(r, name, control)
+            contribution[r.get(field, r["symbol"])] += gain(r, name, control)
         label = "date" if field == "cut" else "issuer"
         net = contribution.total()
         result["positive_without_any_" + label] = (
@@ -434,18 +435,27 @@ def _band(row):
     return "above_reference" if vol > ref else "at_or_below_reference"
 
 
+def range_score(row, name):
+    """80% interval score: the width plus ten times any miss, over the starting price. Lower is better."""
+    p = row["predictions"][name]
+    lo, mid, hi = (p.get(k) for k in ("bear", "base", "bull"))
+    if not all(map(_price, (lo, mid, hi))) or not lo <= mid <= hi:
+        return None
+    return (hi - lo + 10 * max(lo - row["actual"], row["actual"] - hi, 0)) / row["price"]
+
+
+def range_gain(row, model, control):
+    return range_score(row, control) - range_score(row, model)
+
+
 def _interval(rows, name):
-    widths = []
-    below = above = 0
-    for row in rows:
-        p = row["predictions"][name]
-        lo, mid, hi = (p.get(k) for k in ("bear", "base", "bull"))
-        if all(map(_price, (lo, mid, hi))) and lo <= mid <= hi:
-            widths.append((hi - lo) / row["price"])
-            below += row["actual"] < lo
-            above += row["actual"] > hi
-    n = len(widths)
-    return dict(n=n, below=below, above=above, coverage=_rate(n-below-above, n), relative_width=_mean(widths))
+    scored = [(r, r["predictions"][name], s) for r in rows if (s := range_score(r, name)) is not None]
+    n = len(scored)
+    below = sum(r["actual"] < p["bear"] for r, p, _ in scored)
+    above = sum(r["actual"] > p["bull"] for r, p, _ in scored)
+    return dict(n=n, below=below, above=above, coverage=_rate(n-below-above, n),
+                relative_width=_mean((p["bull"] - p["bear"]) / r["price"] for r, p, _ in scored),
+                score=_mean(s for *_, s in scored))
 
 
 def development_summary(cases):

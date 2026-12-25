@@ -1,5 +1,6 @@
 from copy import deepcopy
 import json
+from math import exp, log, sqrt
 from statistics import median
 from uuid import uuid4
 
@@ -40,13 +41,15 @@ def test_development_is_opt_in_freezes_the_reference_and_keeps_full_stage_precis
             r["features"]["vol"] = 2.
     original = experiment.evaluate(data, cuts, holdout=True)
     trial = experiment.evaluate(data, cuts, holdout=True, development=True)
-    assert "incumbent" not in original["manifest"]["models"]
+    assert not {"incumbent", "scaled"} & original["manifest"]["models"].keys()
     assert trial["manifest"] == models.manifest(development=True)
     assert trial["manifest"]["models"]["incumbent"]["version"] == "c264ccc"
     for old, case in zip(original["cases"], trial["cases"], strict=True):
         points, trace = case["predictions"], case["stages"]
         assert points.keys() == trial["manifest"]["models"].keys()
         assert points["blend"] == old["predictions"]["blend"]
+        assert points["scaled"]["point"] == points["blend"]["point"]
+        assert points["scaled"]["n"] == points["blend"]["n"] == trial["windows"][0]["models"]["scaled"]["calibration"]
         assert trace["reference"] == median(prior)
         assert trace["sessions"] > 60
         assert trace["raw"] < .65 and trace["capped"] == .65
@@ -71,10 +74,79 @@ def test_research_arms_share_the_blend_eligibility_even_if_omitting_ar():
     result = experiment.evaluate(data, [cut], development=True)
     for c in result["cases"][:2]:
         assert c["stages"] is None
-        for name in ("incumbent", "half", "omit_ar"):
+        for name in ("incumbent", "half", "omit_ar", "scaled"):
             assert c["predictions"][name]["point"] is None
             assert c["predictions"][name]["reason"] == c["predictions"]["blend"]["reason"]
     assert result["summary"]["models"]["half"]["scored"] == 6
+
+
+# Signal date: target close and the sessions between them.
+_SETTLED = (("2019-12-18", "2020-03-31", 70), ("2020-03-18", "2020-06-30", 72),
+            ("2020-06-18", "2020-09-30", 72), ("2020-09-18", "2020-12-31", 72))
+
+
+def _past(misses):
+    """Settled blend forecasts of $100 that missed by a known number of own-volatility units."""
+    cases = []
+    for i, miss in enumerate(misses):
+        cut, end, count = _SETTLED[i % 4]
+        vol = (.2, .8)[i % 2]
+        cases.append(dict(symbol=f"EXAMPLE-{i:02}", cut=cut, end=end, price=100, features=dict(vol=vol),
+                          actual=100 * exp(miss * vol**.75 * sqrt(count / 252)),
+                          predictions=dict(blend=dict(point=100), incumbent=dict(point=100))))
+    return cases
+
+
+def _scaled(history, *volatilities):
+    rows = [dict(symbol="EXAMPLE", cut="2021-03-18", price=100, features=dict(vol=v)) for v in volatilities]
+    forecasts = [dict(blend=dict(point=110., reason=None), **{k: dict(point=110.) for k in models.BLEND_COMPONENTS})
+                 for _ in rows]
+    models.development_window(history, rows, history, forecasts, None)
+    return [f["scaled"] for f in forecasts]
+
+
+_MISSES = [-1.15 + .1*i for i in range(24)]  # The outer 10% points are -0.92 and 0.92.
+
+
+def test_scaled_range_uses_each_stocks_own_volatility_around_an_unchanged_blend():
+    calm, wild = _scaled(_past(_MISSES), .2, .8)
+    for result, vol, rise in ((calm, .2, 18/24), (wild, .8, 14/24)):
+        unit = vol**.75 * sqrt(72 / 252)
+        assert result["point"] == 110 and result["n"] == 24 and result["reason"] is None
+        assert [result[k] for k in ("bear", "base", "bull")] == pytest.approx(
+            [110 * exp(m * unit) for m in (-.92, 0, .92)])
+        assert result["probability"] == pytest.approx(rise)
+    assert log(wild["bull"] / wild["bear"]) / log(calm["bull"] / calm["bear"]) == pytest.approx(4**.75)
+
+
+def test_scaled_range_withholds_missing_flat_and_extreme_volatility():
+    missing, flat, extreme = _scaled(_past(_MISSES), None, 0., 1e6)
+    for result in (missing, flat):
+        assert result["point"] is None and result["reason"] == "No usable volatility reading"
+    assert extreme["point"] == 110 and extreme["bull"] is None
+    assert extreme["reason"] == "Band outside price range"
+
+
+def test_scaled_range_counts_only_past_cases_with_volatility_and_scheduled_closes():
+    history = _past(_MISSES)
+    for case, vol in zip(history, (None, None, 0., 0.)):
+        case["features"]["vol"] = vol
+    assert _scaled(history, .2)[0]["n"] == 20
+    history[4]["observed_end"] = "2020-03-30"
+    result, = _scaled(history, .2)
+    assert result["point"] == 110 and result["n"] == 19
+    assert result["bear"] is result["probability"] is None
+    assert result["reason"] == "Insufficient pooled calibration history"
+
+
+def test_scaled_range_is_withheld_with_the_blend_and_reports_no_support():
+    history = _past(_MISSES)
+    row = dict(symbol="EXAMPLE", cut="2021-03-18", price=100, features=dict(vol=.4))
+    forecast = {k: models._withheld("Stale start", failed=True) for k in ("blend", *models.BLEND_COMPONENTS)}
+    details = {}
+    models.development_window(history, [row], history, [forecast], details)
+    assert forecast["scaled"] == forecast["blend"]
+    assert details["scaled"]["calibration"] == details["half"]["calibration"] == 0
 
 
 def pair(symbol, actual, blend, factor, *, cut="2021-03-18"):
@@ -613,9 +685,9 @@ def test_date_scenario_mass_is_shared_by_issuer_not_number_of_share_classes():
 def test_calendar_warmup_has_no_lag_before_coverage():
     data = dataset()
     original = data["rows"][0]
-    data["rows"] = [dict(original, cut="2013-03-18", end="2013-06-28")]
+    data["rows"] = [dict(original, cut="2000-03-17", end="2000-06-30")]
     data["outcomes"] = []
-    result = experiment.evaluate(data, ["2013-03-18"], development=True)
+    result = experiment.evaluate(data, ["2000-03-17"], development=True)
     assert result["cases"][0]["predictions"]["half"]["point"] is None
 
 
@@ -663,7 +735,82 @@ def test_cross_group_rounding_and_interval_diagnostics():
     day = summary["dates"]["2021-03-18"]
     assert day["cross_group"]["capped"] == 1.
     assert day["rounded_ordering"]["capped"] == .5
-    assert summary["models"]["half"]["interval"] == dict(n=2, below=1, above=1, coverage=0, relative_width=.1)
+    assert summary["models"]["half"]["interval"] == dict(n=2, below=1, above=1, coverage=0, relative_width=.1,
+                                                         score=.6)  # Width of 10, plus ten times a miss of 5.
+
+
+def _range_block(*rows):
+    """Rows of (signal date, actual, volatility, today's range, own-volatility range) on a $100 start."""
+    from research.forecast import development
+    cases = []
+    for cut, actual, volatility, shared, own in rows:
+        row = pair(f"EXAMPLE-{volatility}", actual, 100, 1., cut=cut)
+        row["stages"].update(volatility=volatility, reference=.4)
+        row["predictions"]["blend"].update(bear=shared[0], base=100, bull=shared[1])
+        row["predictions"]["scaled"] = dict(point=100)
+        if own:
+            row["predictions"]["scaled"].update(bear=own[0], base=100, bull=own[1])
+        cases.append(row)
+    return dict(metrics.development_summary(cases), ranges=development._ranges(cases))
+
+
+def test_ranges_are_scored_on_the_same_rows_by_volatility_and_date():
+    calm = ("2021-03-18", 101, .2, (95, 105), (98, 102))
+    wild = ("2021-06-18", 112, .6, (95, 105), (85, 115))
+    ranges = _range_block(calm, wild, ("2021-06-18", 100, .9, (95, 105), None))["ranges"]
+    assert ranges["n"] == 2
+    assert ranges["models"]["blend"]["score"] == pytest.approx((.10 + .80) / 2)
+    assert ranges["models"]["scaled"]["score"] == pytest.approx((.04 + .30) / 2)
+    assert ranges["by_volatility"]["above_reference"]["blend"]["coverage"] == 0
+    assert ranges["by_volatility"]["above_reference"]["scaled"]["coverage"] == 1
+    assert ranges["by_date"] == pytest.approx({"2021-03-18": .06, "2021-06-18": .50})
+    assert ranges["uncertainty"]["mean_gain"] == pytest.approx(.28)
+    assert ranges["uncertainty"]["standard_error"] is None
+
+
+def test_range_verdict_needs_gains_that_no_single_date_company_or_period_supplies():
+    from research.forecast import development
+
+    first, second, third = "2021-09-17", "2021-12-17", "2022-03-18"
+
+    def rows(cuts, volatilities, actual, shared, own):
+        return [(cut, actual, vol, shared, own) for cut in cuts for vol in volatilities]
+
+    good = rows((first, second), (.6, .9), 112, (95, 105), (85, 115))
+
+    def verdict(*block):
+        blocks = [_range_block(*good), _range_block(*block)]
+        result = development.decision(blocks)["scaled_range"]
+        assert development.decision(blocks[::-1])["scaled_range"] is result
+        return result
+
+    assert verdict(*good) is True
+    assert verdict(*good[:2]) is None                                        # one date
+    assert verdict(*good[::2]) is None                                       # one company
+    assert verdict(*good, (second, 100, .7, (95, 105), None)) is None        # a missing range
+    assert verdict(*good[:2], *rows([second], (.6, .9), 100, (95, 105), (85, 115))) is False  # one lucky date
+    # One company's gain hides worse scores for the other three on every date.
+    assert verdict(*rows((first, second), [.5], 200, (90, 110), (60, 160)),
+                   *rows((first, second), (.6, .7, .8), 101, (90, 110), (80, 120))) is False
+    # Two good dates with one company each cannot outweigh a bad date with five.
+    assert verdict(*rows((first, second), [.6], 130, (90, 110), (75, 135)),
+                   *rows([third], (.1, .15, .2, .25, .3), 101, (98, 102), (60, 140))) is False
+    # A date with one company counts as much as a date with two.
+    assert verdict(*good, *rows([third], [.6], 100, (95, 105), (40, 140))) is False
+    # A slightly better score cannot excuse a range that now misses every calm stock.
+    assert verdict(*rows((first, second), (.2, .3), 101, (95, 105), (99.9, 100.1))) is False
+
+
+def test_equally_distant_coverage_ties_whichever_side_it_falls():
+    from research.forecast import development
+
+    inside_70, inside_90 = dict(n=10, below=2, above=1, coverage=.7), dict(n=10, below=0, above=1, coverage=.9)
+    for blend, scaled in ((inside_70, inside_90), (inside_90, inside_70)):
+        block = dict(matched=10, ranges=dict(
+            n=10, by_date={"2021-09-17": .1, "2021-12-17": .1},
+            by_volatility=dict(unknown=dict(blend=blend, scaled=scaled)),
+            sensitivity=dict(positive_without_any_date=True, positive_without_any_issuer=True)))
+        assert development._range_screen([block, block]) is True
 
 
 def test_favorable_blocks_cannot_hide_a_single_date_or_issuer_driver():

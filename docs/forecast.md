@@ -130,8 +130,9 @@ This preflight neither attests to ledger completeness nor reserves new data.
   concentration. `discount_reversals` counts strict rank changes before
   clipping. `cross_group` isolates pairs across volatility groups, while
   `rounded_ordering` repeats the comparison at ten decimal places.
-  `interval` reports coverage, lower and upper misses and width relative
-  to the starting price. `omissions` gives each removal's loss minus the incumbent's
+  `interval` reports coverage, lower and upper misses, width relative
+  to the starting price and the `score` defined under `ranges`.
+  `omissions` gives each removal's loss minus the incumbent's
   and the number of differences erased by clipping. A positive
   `floor_contribution` favors `half`. The window
   controls compare four mature dates with expanding history. Feedback uses
@@ -155,6 +156,19 @@ This preflight neither attests to ledger completeness nor reserves new data.
   Unsupported rows retain the incumbent
   and are also compared with an unchanged-price fallback. `validation` shows
   the mean absolute miss when using past losses to estimate later MAPE.
+- `ranges` compares today's shared 80% range (`blend`) with `scaled` on the
+  same rows. `scaled` keeps the blend's price and sizes the range by each
+  stock's own volatility: past misses are divided by
+  volatility^0.75 × √(sessions / 252), then multiplied back for the new stock.
+  A stock with no volatility reading, or one below 0.001, is withheld. `score`
+  is the width plus ten times any miss, over the starting price; lower is
+  better. `by_date` and `uncertainty` give the gain per date, counting each date
+  equally. A positive gain favors `scaled`. `sensitivity` removes one issuer or
+  date at a time. Single-issuer dates stay visible here because these are price
+  ranges, which `--details` already lists, not probabilities. A private check on
+  real prices found more even coverage but missed the bar set beforehand, so
+  `scaled` remains an unproven candidate. Its rise probability is not compared
+  here.
 - `scenarios` compares an equal-date pool, volatility quartiles and a seeded
   quantile forest. Ordinary and inverse-weighted medians change only the
   price decision. The original probabilities score the full distribution
@@ -171,7 +185,10 @@ This preflight neither attests to ledger completeness nor reserves new data.
   return error. The midpoint and feedback must meet this test against both
   controls with identical coverage. Gains for these changes must also
   survive removing any one issuer or date. Unchanged fallback must reduce both
-  errors on unsupported rows. No result authorizes activation or a trade.
+  errors on unsupported rows. `scaled_range` needs a lower score in both
+  periods, by forecast and by date, that survives removing any one issuer or
+  date, and coverage no further from 80% in any volatility group. No result
+  authorizes activation or a trade.
 
 Before proposing replacement, freeze a candidate and compare on two unused
 years, each with 100 distinct new issuers, four dates, at least 380/400

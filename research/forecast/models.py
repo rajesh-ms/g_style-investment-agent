@@ -4,7 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import lru_cache
-from math import exp, isfinite
+from math import exp, isfinite, log, sqrt
 from platform import python_version
 from statistics import fmean, median
 
@@ -34,6 +34,8 @@ BLEND_COMPONENTS = ("expanded", "tree", "ar")
 DEVELOPMENT = ("incumbent", "protected", "half", "after_cap", *("omit_" + k for k in BLEND_COMPONENTS))
 WINDOW_ARMS = ("recent", "window_midpoint", "feedback", "historical_bias")
 RECENT_DATES = 4
+_VOL_POWER = .75
+_VOL_MIN = .001
 
 
 def volatility_discount(volatility, reference, sessions):
@@ -97,7 +99,9 @@ def manifest(*, development=False) -> dict:
         arms.update(recent=dict(last_dates=RECENT_DATES, reference="expanding"),
                     window_midpoint=dict(points=["recent", "incumbent"]),
                     feedback=dict(lag=2, fraction=.5, missing=0),
-                    historical_bias=dict(pool="date means", fraction=.5, missing_lag=0))
+                    historical_bias=dict(pool="date means", fraction=.5, missing_lag=0),
+                    scaled=dict(point="blend", residual="log(actual/point) / unit", missing_vol="withhold",
+                                unit=dict(volatility_power=_VOL_POWER, minimum=_VOL_MIN, times="sqrt(sessions / 252)")))
     return dict(
         version=2 if development else 1, python=python_version(), numpy=np.__version__, device="cpu", seed=None,
         models=arms, label_cap=_LABEL_CAP, point_return_cap=_POINT_CAP,
@@ -135,13 +139,25 @@ def _ridge(values, missing, y):
     return np.clip(design[len(y):] @ weights, -_POINT_CAP, _POINT_CAP)
 
 
-def _sample(history, name):
+def _unit(row):
+    """One stock's typical quarterly move. The power keeps extreme volatility from being taken at face value."""
+    vol = row["features"].get("vol")
+    # A price that never moved says nothing about the next move, and dividing by it would swamp the pool.
+    return None if vol is None or vol < _VOL_MIN else vol**_VOL_POWER * sqrt(_horizon(row["cut"]) / 252)
+
+
+def _sample(history, name, *, scaled=False):
+    """Past actual/point ratios, or their logs in units of each stock's own typical move."""
     ratios, dates = [], set()
     for case in history:
         point = case["predictions"].get(name, {}).get("point")
         if point and point > 0 and case.get("actual") and case["actual"] > 0:
             ratio = case["actual"] / point
             if isfinite(ratio) and ratio > 0:
+                if scaled:
+                    if (unit := _unit(case)) is None:
+                        continue
+                    ratio = log(ratio) / unit
                 ratios.append(ratio)
                 dates.add(case["end"])
     return np.sort(ratios), dates
@@ -155,7 +171,8 @@ def _direction(point, price):
     return "up" if point > price else "down" if point < price else "flat"
 
 
-def _calibrate(prices, points, sample):
+def _calibrate(prices, points, sample, units=None):
+    """Units mark a sample of scaled logs; without them it holds plain ratios."""
     ratios, dates = sample
     n = len(ratios)
     results = [dict(point=float(point), direction=_direction(point, price),
@@ -164,9 +181,12 @@ def _calibrate(prices, points, sample):
                for price, point in zip(prices, points, strict=True)]
     if not _sufficient(ratios, dates):
         return results
+    marks, level = np.quantile(ratios, _BANDS), prices / points
     with np.errstate(over="ignore"):
-        bands = points[:, None] * np.quantile(ratios, _BANDS)
-    up = (n - np.searchsorted(ratios, prices / points, side="right")) / n
+        if units is not None:
+            marks, level = np.exp(units[:, None] * marks), np.log(level) / units
+        bands = points[:, None] * marks
+    up = (n - np.searchsorted(ratios, level, side="right")) / n
     for result, p, band in zip(results, up.tolist(), bands.tolist(), strict=True):
         low, mid, high = [v if isfinite(v) and v > 0 else None for v in band]
         reason = "Band outside price range" if None in (low, mid, high) else None
@@ -414,6 +434,26 @@ def _feedback(cut, prior):
     return lag, fmean(misses[lag]), fmean(fmean(group) for group in misses.values())
 
 
+def _scaled_ranges(inputs, history, forecasts):
+    """Keep each blend price and size its range by that stock's own volatility."""
+    sample = _sample(history, "blend", scaled=True)
+    ready = []
+    for row, predictions in zip(inputs, forecasts, strict=True):
+        blend, unit = predictions["blend"], _unit(row)
+        if blend["point"] is None:
+            predictions["scaled"] = _withheld(blend["reason"], failed=bool(blend.get("failed")))
+        elif unit is None:
+            predictions["scaled"] = _withheld("No usable volatility reading")
+        else:
+            ready.append((predictions, row["price"], blend["point"], unit))
+    if ready:
+        targets, *columns = zip(*ready)
+        prices, points, units = (np.array(c, dtype=float) for c in columns)
+        for predictions, result in zip(targets, _calibrate(prices, points, sample, units), strict=True):
+            predictions["scaled"] = result
+    return len(sample[0]) if ready else 0
+
+
 def development_window(train, inputs, history, forecasts, details):
     """Add research points after the strict fit, before any outcome join."""
     exact = [r for r in train if _exact_endpoints(r)]
@@ -483,6 +523,9 @@ def development_window(train, inputs, history, forecasts, details):
                 details[name] = dict(_bounds(), calibration=0)
             else:
                 details[name] = dict(_bounds(len(used), [r["end"] for r in used]), calibration=len(sample[0]))
+    support = _scaled_ranges(inputs, prior, forecasts)
+    if details is not None:
+        details["scaled"] = dict(_bounds(), calibration=support)
     return traces
 
 

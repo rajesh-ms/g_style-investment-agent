@@ -155,6 +155,39 @@ def _scenario_screen(blocks):
     return result
 
 
+def _ranges(cases):
+    """Today's shared width against each stock's own volatility, on identical rows."""
+    arms = ("blend", "scaled")
+    rows = [r for r in cases if r["stages"] and all(metrics.errors(r, k)["percentage"] is not None
+                                                    and metrics.range_score(r, k) is not None for k in arms)]
+    gains, groups = defaultdict(list), defaultdict(list)
+    for r in rows:
+        gains[r["cut"]].append(metrics.range_gain(r, "scaled", "blend"))
+        groups[metrics._band(r)].append(r)
+    by_date = {cut: fmean(values) for cut, values in gains.items()}
+    return dict(n=len(rows), models={k: metrics._interval(rows, k) for k in arms}, by_date=by_date,
+                by_volatility={band: {k: metrics._interval(group, k) for k in arms} for band, group in groups.items()},
+                uncertainty=metrics._uncertainty(by_date.values()),
+                sensitivity=metrics._sensitivity(rows, "scaled", "blend", metrics.range_gain))
+
+
+def _range_screen(blocks):
+    """Better in both periods without any one date or issuer, and no volatility group further from 80% coverage."""
+    def distance(interval):
+        """Zero when one outcome in five is outside. Whole numbers, so rounding cannot break a tie."""
+        return abs(interval["n"] - 5 * (interval["below"] + interval["above"]))
+
+    checks = []
+    for block in blocks:
+        ranges = block.get("ranges")
+        if not ranges or ranges["n"] != block["matched"] or len(ranges["by_date"]) < 2:
+            return None
+        gains = ranges["by_date"].values()
+        checks += [sum(gains) > max(0, *gains), _robust(ranges["sensitivity"])]
+        checks += [distance(g["scaled"]) <= distance(g["blend"]) for g in ranges["by_volatility"].values()]
+    return _verdict(checks)
+
+
 def _paired(rows, name, base):
     pair = metrics._comparison(rows, name, base, suppress_singletons=True)
     pair["sensitivity"] = metrics._sensitivity(rows, name, base)
@@ -214,6 +247,7 @@ def _compare(cases):
     summary = metrics.development_summary(cases)
     summary["probability"] = _probability(cases)
     summary["scenarios"] = _scenarios(cases)
+    summary["ranges"] = _ranges(cases)
     summary["transfer"] = _transfer_score(cases)
     summary["windows"] = {}
     comparisons = [(k, "incumbent") for k in models.WINDOW_ARMS]
@@ -259,6 +293,7 @@ def decision(blocks):
                                for b in blocks):
         return dict(half_beats_incumbent=None, recovers_rises=None, ordinary_accuracy=None,
                     omissions=omissions, window_midpoint=None, feedback=None, unchanged_fallback=None, scenarios=None,
+                    scaled_range=None,
                     probability_supported=None, eligible_for_release=False)
     matched = [b["models"] for b in blocks]
     for key in omissions:
@@ -269,6 +304,7 @@ def decision(blocks):
     fallback = [b["transfer"]["fallback"] for b in blocks if b.get("transfer", {}).get("unsupported")]
     return dict(
         scenarios=_scenario_screen(blocks),
+        scaled_range=_range_screen(blocks),
         unchanged_fallback=all(p["control"][k] < p["model"][k] for p in fallback
                                for k in ("mape", "return_mae")) if len(fallback) == 2 else None,
         omissions=omissions,
